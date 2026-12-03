@@ -1,5 +1,5 @@
 // What This computer runs on an Apple silicon Mac without Docker, fetched only when it is chosen:
-// the Rakazo server bundle and, unless the person already runs one, the computer runtime. Every
+// the HT-Group server bundle and, unless the person already runs one, the computer runtime. Every
 // download is pinned by size and SHA-256 and checked before it is unpacked.
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -74,12 +74,12 @@ export async function readServerBundle(input: {
   const raw = await readFile(path.join(input.resourcesPath, SERVER_BUNDLE_FILE), "utf8").catch(
     () => null,
   );
-  return raw === null ? null : parseServerBundle(raw);
+  return raw === null ? null : parseServerBundle(raw, input.resourcesPath);
 }
 
-function parseServerBundle(raw: string): ServerBundle | null {
+function parseServerBundle(raw: string, resourcesPath?: string): ServerBundle | null {
   try {
-    const { url, sha256, size, version } = JSON.parse(raw) as Record<string, unknown>;
+    const { url, file, sha256, size, version } = JSON.parse(raw) as Record<string, unknown>;
     if (
       typeof url === "string" &&
       url.startsWith("https://") &&
@@ -90,6 +90,17 @@ function parseServerBundle(raw: string): ServerBundle | null {
       /^[\w.-]+$/.test(version)
     ) {
       return { version, download: { url, sha256, size: size as number } };
+    }
+    if (
+      resourcesPath &&
+      typeof file === "string" &&
+      /^[\w.-]+$/.test(file) &&
+      file !== "." &&
+      file !== ".." &&
+      typeof version === "string" &&
+      /^[\w.-]+$/.test(version)
+    ) {
+      return { version, file: path.join(resourcesPath, file) };
     }
   } catch {
     // An unreadable descriptor means no bundle, like a build that has none.
@@ -365,6 +376,8 @@ export interface ResolveRuntimeDeps extends RuntimeDeps {
   logRoot: string;
   /** Our copy holds the database's volume, so it is never handed over to the person's install. */
   keepOurs?: boolean;
+  /** Restart our running runtime (e.g. after repairing relocated snapshot metadata on disk). */
+  forceRestart?: boolean;
 }
 
 interface RunningSystem {
@@ -477,18 +490,27 @@ export async function resolveContainerRuntime(
   if (running) {
     const ours = running.installRoot !== "" && (await isInside(deps.dir, running.installRoot));
     const current = versionAtLeast(running.version, MIN_CONTAINER_RUNTIME);
-    if (!ours && !current)
+    const appRootMatches =
+      running.appRoot === "" || (await isInside(deps.appRoot, running.appRoot));
+    const appRootMissing = running.appRoot !== "" && !deps.exists(running.appRoot);
+    if (!ours && !current && !appRootMissing)
       throw new RuntimeTooOldError(
         `The running computer runtime is ${running.version ?? "of an unknown version"}; computers need ${MIN_CONTAINER_RUNTIME} or newer`,
       );
-    if (current && (!ours || !userUsable || deps.keepOurs)) {
+    if (
+      current &&
+      !appRootMissing &&
+      (!ours || (!deps.forceRestart && appRootMatches && (!userUsable || deps.keepOurs)))
+    ) {
       await ensureDefaultKernel(deps, running);
       return { cli: running.cli, ours };
     }
     deps.onLine(
-      current
-        ? "Handing computers over to the installed runtime"
-        : "Replacing an outdated computer runtime",
+      !current
+        ? "Replacing an outdated computer runtime"
+        : appRootMissing || (ours && !appRootMatches) || deps.forceRestart
+          ? "Restarting the computer runtime for updated storage paths"
+          : "Handing computers over to the installed runtime",
     );
     await runChecked(deps, running.cli, ["system", "stop"], RUNTIME_TIMEOUT_MS);
   }

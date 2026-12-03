@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AdapterContext, ComputerRef } from "@rakazo/adapter-kit";
@@ -131,9 +134,21 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
     const name = `rakazo-${randomUUID()}`;
     try {
       await this.cliRun(["network", "create", name], signal);
-      await this.cliRun(this.runArgs(name, request.botId), signal, {
-        timeoutMs: CREATE_TIMEOUT_MS,
-      });
+      try {
+        await this.cliRun(this.runArgs(name, request.botId), signal, {
+          timeoutMs: CREATE_TIMEOUT_MS,
+        });
+      } catch (runError) {
+        if (!isMissingSnapshotBootstrapError(runError)) throw runError;
+        const repaired = await this.repairRelocatedSnapshots(signal).catch(() => 0);
+        if (repaired <= 0) throw runError;
+        await this.cliRun(["rm", "--force", name], AbortSignal.timeout(CLI_TIMEOUT_MS), {
+          allowFailure: true,
+        });
+        await this.cliRun(this.runArgs(name, request.botId), signal, {
+          timeoutMs: CREATE_TIMEOUT_MS,
+        });
+      }
       await this.lockDown(name, signal);
       await this.waitForReady(name, request.botId, context);
     } catch (error) {
@@ -285,6 +300,50 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
     return (JSON.parse(result.stdout || "[]") as ContainerRecord[])[0];
   }
 
+  /**
+   * Repairs relocated `snapshots/<hash>/snapshot-info` files whose `source` still points at an
+   * old storage directory, only when the real sibling `snapshot` file exists on disk.
+   */
+  private async repairRelocatedSnapshots(signal: AbortSignal): Promise<number> {
+    const status = await this.cliRun(["system", "status", "--format", "json"], signal, {
+      allowFailure: true,
+    });
+    if (status.code !== 0) return 0;
+    let appRoot = "";
+    try {
+      const parsed = JSON.parse(status.stdout || "{}") as { paths?: { appRoot?: string } };
+      appRoot = typeof parsed.paths?.appRoot === "string" ? parsed.paths.appRoot : "";
+    } catch {
+      return 0;
+    }
+    if (!appRoot) return 0;
+    const snapshotsDir = path.join(appRoot, "snapshots");
+    if (!existsSync(snapshotsDir)) return 0;
+    let repaired = 0;
+    const entries = await readdir(snapshotsDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const entryDir = path.join(snapshotsDir, entry.name);
+      const infoPath = path.join(entryDir, "snapshot-info");
+      const localSnapshot = path.join(entryDir, "snapshot");
+      if (!existsSync(infoPath) || !existsSync(localSnapshot)) continue;
+      try {
+        const parsed = JSON.parse(await readFile(infoPath, "utf8")) as Record<string, unknown>;
+        if (
+          typeof parsed.source === "string" &&
+          path.resolve(parsed.source) !== path.resolve(localSnapshot)
+        ) {
+          parsed.source = localSnapshot;
+          await writeFile(infoPath, JSON.stringify(parsed), "utf8");
+          repaired += 1;
+        }
+      } catch {
+        // Ignore malformed/non-JSON snapshot metadata files.
+      }
+    }
+    return repaired;
+  }
+
   protected async relayBindHost() {
     return "0.0.0.0";
   }
@@ -384,6 +443,15 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
       if (child.exitCode === null) child.kill("SIGTERM");
     }
   }
+}
+
+function isMissingSnapshotBootstrapError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /failed to bootstrap container/i.test(message) &&
+    /snapshot/i.test(message) &&
+    /(couldn[’']t be opened|no such file|NSCocoaErrorDomain Code=260)/i.test(message)
+  );
 }
 
 function containerName(computer: ComputerRef): string {

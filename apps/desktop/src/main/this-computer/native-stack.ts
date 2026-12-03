@@ -159,6 +159,7 @@ export interface NativeStackDeps extends StackAliasDeps {
         appRoot: string;
         logRoot: string;
         keepOurs?: boolean;
+        forceRestart?: boolean;
       },
     ) => Promise<ContainerRuntime>;
   }>;
@@ -227,9 +228,9 @@ class StartFailure extends Error {
 }
 
 const downloadFailed = () =>
-  t("Downloading Rakazo failed. Check the internet connection, then retry.");
+  t("Downloading HT-Group failed. Check the internet connection, then retry.");
 const servicesFailed = () =>
-  t("Rakazo services did not start. Check the output below, then retry.");
+  t("HT-Group services did not start. Check the output below, then retry.");
 
 export class NativeStackController extends StackLifecycle {
   private background: AbortController | null = null;
@@ -368,6 +369,10 @@ export class NativeStackController extends StackLifecycle {
       await mkdir(this.dir(sub), { recursive: true, mode: 0o700 });
     }
     this.push({ type: "prepare" });
+    const repairedSnapshots = await repairRelocatedSnapshotInfos(
+      this.dir("vm", "snapshots"),
+      this.deps.exists,
+    ).catch(() => 0);
     const template = await readFile(path.join(this.deps.resourceDir, STACK_ENV_TEMPLATE), "utf8");
     await ensureStackEnv(this.deps.stackDir, template, this.deps.randomHex);
     const stackToken = await ensureStackToken(this.deps.stackDir, this.deps.randomHex);
@@ -401,6 +406,7 @@ export class NativeStackController extends StackLifecycle {
         appRoot: this.dir("vm"),
         logRoot: this.dir("vm-logs"),
         keepOurs: ports.database === "ours",
+        forceRestart: repairedSnapshots > 0,
       }).then(async (resolved) => {
         await this.pullDatabaseImage(resolved.cli, runtimeDeps.signal);
         return resolved;
@@ -645,7 +651,9 @@ export class NativeStackController extends StackLifecycle {
     let existing = await this.inspectDatabase(cli, signal);
     if (existing === null && ports.database !== undefined && ports.database !== holder) {
       throw new StartFailure(
-        t("Your Rakazo data is in a different computer runtime. Quit the one running, then retry."),
+        t(
+          "Your HT-Group data is in a different computer runtime. Quit the one running, then retry.",
+        ),
       );
     }
     if (ports.database === undefined) {
@@ -971,6 +979,7 @@ export class NativeStackController extends StackLifecycle {
       ...this.nodeEnv(),
       ...(configuredPath === undefined ? {} : { PATH: configuredPath }),
       DATA_DIR: this.dir("data"),
+      HTG_BRIDGE_ROOT: stackEnv.get("HTG_BRIDGE_ROOT") || this.dir("data", "htg-bridge"),
       WAKEUP_DRIVER: "graphile",
       AGENT_RUNTIME: "pi",
       SANDBOX_PROVIDER: "local-vm",
@@ -986,6 +995,40 @@ export class NativeStackController extends StackLifecycle {
       ...fixed,
     };
   }
+}
+
+/**
+ * When a user relocates userDataDir (e.g. from default Rakazo dir to HT-Group-Data), Apple's
+ * `container` snapshot-info files keep the old `source` path and fail every VM start until updated.
+ */
+export async function repairRelocatedSnapshotInfos(
+  snapshotsDir: string,
+  exists: (file: string) => boolean,
+): Promise<number> {
+  if (!exists(snapshotsDir)) return 0;
+  let repaired = 0;
+  const entries = await readdir(snapshotsDir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const entryDir = path.join(snapshotsDir, entry.name);
+    const infoPath = path.join(entryDir, "snapshot-info");
+    const localSnapshot = path.join(entryDir, "snapshot");
+    if (!exists(infoPath) || !exists(localSnapshot)) continue;
+    try {
+      const parsed = JSON.parse(await readFile(infoPath, "utf8")) as Record<string, unknown>;
+      if (
+        typeof parsed.source === "string" &&
+        path.resolve(parsed.source) !== path.resolve(localSnapshot)
+      ) {
+        parsed.source = localSnapshot;
+        await writeFile(infoPath, JSON.stringify(parsed), "utf8");
+        repaired += 1;
+      }
+    } catch {
+      // Ignore malformed/non-JSON snapshot metadata files.
+    }
+  }
+  return repaired;
 }
 
 /** Once an app update is downloaded, a native stack fetches the server bundle it will run. */
