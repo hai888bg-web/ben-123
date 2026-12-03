@@ -298,8 +298,12 @@ def build_plan(job,request):
      if anchor<merged[nearest][0]:merged[nearest][0]=snap(anchor-1.0,points,max(0.0,anchor-5.0),anchor)
      else:merged[nearest][1]=snap(anchor+1.0,points,anchor,min(duration,anchor+5.0))
     except ValueError:raise ValueError("OPENER_ANCHOR_UNSAFE:"+sid)
-   require_anchor=any(a<=anchor<b for a,b in merged)
-   if not require_anchor:raise ValueError("OPENER_ANCHOR_REMOVED:"+sid)
+   anchor_index=next((i for i,(a,b) in enumerate(merged) if a<=anchor<b),None)
+   if anchor_index is None:raise ValueError("OPENER_ANCHOR_REMOVED:"+sid)
+   # The contract requires the first timeline clip to contain the thumbnail
+   # anchor. Sorting for de-duplication must not silently remove that opener.
+   # Promote just the anchor clip; the remaining beats retain chronological order.
+   merged.insert(0,merged.pop(anchor_index))
   kept_seconds=sum(b-a for a,b in merged)
   warnings.extend(source_kept_policy(sid,kept_seconds,duration))
   for index,(start,end) in enumerate(merged):
@@ -449,6 +453,8 @@ def rejection_hint(reason):
  if reason.startswith(("SOURCE_EDITABILITY_","BLOCKED_SOURCE_","SOURCE_")) or "NO_SAFE_CUT" in reason or "EDITABILITY" in reason:
   return ("The source cannot give a clean cut there: keep only the stretches its receipt lists in cut_points, or drop "
           "that source and cover it in commentary. Do not keep a boundary the receipt does not offer.")
+ if reason.startswith(("OPENER_ANCHOR_REMOVED","OPENER_ANCHOR_UNSAFE","OPENER_NOT_FIRST")):
+  return "Keep a verified range containing the package opener thumbnail_anchor_seconds. The compiler places that range first; do not change the package or use another source as the opener."
  if reason.startswith("UNLICENSED_RUN"):
   return "Split that stretch into beats of at most 180 seconds at internal word gaps. No source stretch may play longer than three minutes."
  if reason.startswith(("KEPT_TOO_LITTLE","UNDER_RETENTION")):
