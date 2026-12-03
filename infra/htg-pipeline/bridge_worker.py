@@ -17,8 +17,8 @@ PLAN_RULES={
  "length":"One kept stretch may not run longer than 180 seconds, so no unlicensed run goes past three minutes.",
  "ratio":"Target 10–35% retained footage per source (±5pp tolerance: 5–40% accepted; <5% or >40% rejected). Keep source-rights usage cap and max 180s continuous run. Whole-film duration target 20–25 minutes is advisory.",
  "outro":"Outro closing card defaults to ~15 seconds (12–18 seconds accepted).",
- "commentary":"One commentary per source, written by you, that tells the audience what they just missed and why it matters. It is its own segment: it may run longer than the footage kept from that source, and it plays over a bed of that footage with the original sound ducked.",
- "bed":"Send bed_start when the commentary should look at a particular moment; otherwise it follows the last kept beat.",
+ "commentary":"Write factual commentary for each source. Use multiple segments when necessary: commentary can be a list of {text, bed_start} objects; each bed is at most 240 seconds. Cover the verified context and avoid filler or invented facts. Aim for the actual package budget; advisory warnings are not the target.",
+ "bed":"Choose bed_start within that source with room for the measured narration. If close to the end, the renderer can move the whole bed earlier to fit real audio; it never cuts speech or loops footage.",
  "evidence":"evidence_refs use transcript:<source_id>@<line_index> or ocr:<source_id>@<frame_index> (recommended >=2 per source; fewer emits a non-blocking warning).",
  "overlays":"No badges, pills or overlay cards; the footage stays clean.",
  "reference":"reference/bodycam-format.md holds the pacing measured on the reference films; reference/plan-v3-spec.md holds the contract.",
@@ -33,7 +33,8 @@ OUTRO_MAX_SECONDS=18.0
 def analysis_content(job):
  p=w.safe_job(job);rec=w.read(p/"analysis-receipt.json");d=(p/rec["directory"]).resolve()
  if d.parent!=p.resolve() or w.digest(d/"analysis_manifest.json")!=rec["manifest_sha256"]:raise ValueError("BLOCKED_HASH")
- man=w.read(d/"analysis_manifest.json");out=[]
+ man=w.read(d/"analysis_manifest.json");package=w.read(p/"production_package.json");out=[]
+ planned={x["source_id"]:float(x.get("planned_excerpt_seconds",0)) for x in package["sources"]}
  for entry in man["sources"]:
   sid=entry["source_id"];base=d/sid
   transcript=w.read(base/"transcript.json");ocr=w.read(base/"factcheck_ocr.json")
@@ -93,12 +94,37 @@ def analysis_content(job):
      if kept+length/2<=due:
       sample.append([a,b]);kept+=length
     spans=sample
+   # Speech-bucket selection can overrun the planned seconds once complete
+   # transcript segments are expanded to their nearest legal cut boundaries.
+   # Cap the actual range lengths, not the speech counter. These are suggestions
+   # only; Huy still reviews and may choose different verified ranges.
+   span_budget=max(0.0,want-0.01)
+   anchor=(package.get("opener") or {}).get("thumbnail_anchor_seconds") if sid==(package.get("opener") or {}).get("source_id") else None
+   def priority(span):
+    a,b=span
+    voiced=sum(max(0.0,min(b,x["end"])-max(a,x["start"])) for x in rows)
+    return (0 if anchor is not None and a<=float(anchor)<b else 1,-voiced/max(b-a,0.001),a)
+   selected=[];used=0.0
+   for a,b in sorted(spans,key=priority):
+    if any(a<y and b>x for x,y in selected):continue
+    left=span_budget-used
+    if left<3.0:break
+    if b-a>left:
+     try:
+      if anchor is not None and a<=float(anchor)<b and float(anchor)>=a+left:
+       a=snap(float(anchor)-left/2,windows,max(a,float(anchor)-left+0.1),float(anchor))
+      b=snap(a+left,windows,a+3.0,min(b,a+left))
+     except ValueError:continue
+    if b-a>=3.0 and b-a<=left+1e-6:
+     selected.append([a,b]);used+=b-a
+   spans=sorted(selected)
    ratio=round(sum(e-s for s,e in spans)/duration,3)
    return [[round(a,3),round(b,3)] for a,b in spans],ratio
   c=plan_contract()
   max_ratio=getattr(c,"TARGET_MAX_RATIO",TARGET_MAX_RATIO)
   min_ratio=getattr(c,"TARGET_MIN_RATIO",TARGET_MIN_RATIO)
-  budget=min(max_ratio*duration-1.0,max(min_ratio*duration,c.MIN_SECONDS*.70/max(1,len(man["sources"]))))
+  fallback=max(min_ratio*duration,c.MIN_SECONDS*.70/max(1,len(man["sources"])))
+  budget=min(max_ratio*duration,max(min_ratio*duration,planned.get(sid) or fallback))
   suggested,suggested_ratio=suggest(budget)
   # Suggestions must be usable without a manual fix: speech-anchored ranges only,
   # never a leading or internal silence long enough to fail the dead-air gate.
@@ -110,6 +136,7 @@ def analysis_content(job):
   if head<=8.0:cut_points=[[0.0,0.0]]+cut_points
   if tail<=8.0:cut_points=cut_points+[[duration,duration]]
   out.append({"source_id":sid,"duration_seconds":duration,
+   "planned_keep_seconds":round(budget,3),"suggested_keep_total_seconds":round(kept_s,3),
    "suggested_keep_seconds":windows_out,"suggested_ratio_seconds":round(kept_s/duration,3),
    "suggested_keep":suggested,"suggested_ratio":suggested_ratio,
    "transcript":rows,
@@ -117,7 +144,11 @@ def analysis_content(job):
    "cut_points":cut_points,
    "ocr":[{"i":i,"at":round(float(x["time_s"]),1),"text":" | ".join(str(y) for y in (x.get("texts") or []))}
           for i,x in enumerate(ocr)]})
- return {"manifest":man,"opener":w.read(w.safe_job(job)/"production_package.json")["opener"],"sources":out}
+ return {"manifest":man,"opener":package["opener"],"sources":out,"programme_budget":{
+  "target_duration_seconds":package.get("target_duration_seconds"),
+  "planned_excerpt_total_seconds":package.get("planned_excerpt_total_seconds"),
+  "estimated_commentary_seconds":(package.get("original_contribution_plan") or {}).get("estimated_commentary_seconds"),
+  "estimated_outro_seconds":(package.get("original_contribution_plan") or {}).get("estimated_outro_seconds")}}
 def safe_windows(transcript,silences,duration):
  from cutpoints import windows
  return windows(transcript,silences,duration)
@@ -669,14 +700,15 @@ def handle(req):
    for row in rows[::step][:6]:
     blocks.append({"start":row["start"],"end":row["end"],"text":str(row["text"])[:260]})
    summary.append({"source_id":source["source_id"],"duration_seconds":source["duration_seconds"],
+     "planned_keep_seconds":source["planned_keep_seconds"],"suggested_keep_total_seconds":source["suggested_keep_total_seconds"],
      "suggested_keep":source["suggested_keep"],"suggested_ratio":source["suggested_ratio"],
      "suggested_keep_seconds":source.get("suggested_keep_seconds"),
      "suggested_ratio_seconds":source.get("suggested_ratio_seconds"),
      "summary_text":" ".join(str(r["text"]) for r in rows[:6])[:900],
      "blocks":blocks,"receipt_id":rid})
   return {"status":"ANALYSIS_READY","manifest":content["manifest"],"opener":content["opener"],
-    "sources":summary,"plan_rules":PLAN_RULES,
-    "note":"Read each receipt_id for actual evidence IDs, sampled transcript and suggested seconds; full evidence remains in analysis. Submit a plan in this run; use suggested seconds as a starting point and do not stop for advisory cut/ratio/time warnings."}
+    "sources":summary,"plan_rules":PLAN_RULES,"programme_budget":content["programme_budget"],
+    "note":"Read each receipt_id and use the verified evidence. Aim for the package target, not merely the minimum retention: sum all kept ranges, plan factual commentary to fill the remaining budget, and use multiple commentary segments when needed. Suggested ranges may be shorter than planned; extend/select safe verified ranges within per-source limits. Do not invent facts or add filler. Advisory warnings are not a target; if safe evidence cannot support the requested duration, report the shortage clearly."}
  return {"status":"INVALID_ACTION"}
 def tick():
  for p in [x for x in sorted((ROOT/"requests").glob("*.json")) if not (ROOT/"receipts"/x.name).exists()][:50]:
