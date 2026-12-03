@@ -21,8 +21,8 @@ import workflow as w
 
 REQUEST = "htg.package-request.v1"
 
-MIN_RETENTION_RATIO = 0.10
-MAX_RETENTION_RATIO = 0.35
+MIN_RETENTION_RATIO = 0.20
+MAX_RETENTION_RATIO = 0.40
 OUTRO_SECONDS = 15.0
 TARGET_PROGRAMME = 1350.0
 TARGET_RAW_SHARE = 0.70
@@ -79,11 +79,27 @@ def _directive_text(directive) -> str:
     return ""
 
 
+class SourceDeficit(ValueError):
+    def __init__(self, detail):
+        self.detail = detail
+        super().__init__(detail["reason"])
+
 def plan_timing(durations: list[float]) -> dict:
-    """Compute v3 retention (10-35% per source) and commentary + 15s outro budget."""
+    """New packages: 20–40% of every source, 20–25 minute finished programme."""
     if not durations or any(d <= 0 for d in durations):
         raise ValueError("INVALID_SOURCE_DURATIONS")
     total_duration = sum(float(d) for d in durations)
+    if not math.isfinite(total_duration):
+        raise ValueError("INVALID_SOURCE_DURATIONS")
+    max_raw = math.floor(MAX_RETENTION_RATIO * total_duration * 1000) / 1000
+    min_raw = math.ceil(MIN_RETENTION_RATIO * total_duration * 1000) / 1000
+    if max_raw < 600:
+        shortage = round(600 - max_raw, 3)
+        raise SourceDeficit({"reason":"NEED_MORE_SOURCES","available_raw_seconds":max_raw,
+            "required_raw_seconds":600,"missing_raw_seconds":shortage,
+            "minimum_additional_original_seconds":math.ceil(shortage/MAX_RETENTION_RATIO)})
+    if min_raw > 1275 or min_raw + len(durations)*20 + OUTRO_SECONDS > 1500:
+        raise ValueError("TOO_MANY_SOURCE_SECONDS_SELECT_FEWER")
     desired_raw = min(
         MAX_RETENTION_RATIO * total_duration,
         max(
@@ -103,6 +119,11 @@ def plan_timing(durations: list[float]) -> dict:
         planned_per_source.append(planned)
 
     planned_total = round(sum(planned_per_source), 3)
+    if planned_total < 600:
+        shortage = round(600 - planned_total, 3)
+        raise SourceDeficit({"reason":"NEED_MORE_SOURCES","available_raw_seconds":planned_total,
+            "required_raw_seconds":600,"missing_raw_seconds":shortage,
+            "minimum_additional_original_seconds":math.ceil(shortage/MAX_RETENTION_RATIO)})
     min_comm = len(durations) * 20.0
     commentary_est = max(min_comm, TARGET_PROGRAMME - OUTRO_SECONDS - planned_total)
 
@@ -120,10 +141,10 @@ def plan_timing(durations: list[float]) -> dict:
 
     warnings: list[str] = []
     if not 1200.0 <= total_programme <= 1500.0:
-        warnings.append(f"OUT_OF_1200_1500: total_programme={total_programme:.1f}s (target 1200-1500s)")
+        raise ValueError("PROGRAMME_BUDGET_OUT_OF_BAND_SELECT_DIFFERENT_SOURCES")
     raw_share = round(planned_total / total_programme, 4) if total_programme > 0 else 0.0
     if not 0.50 <= raw_share <= 0.85:
-        warnings.append(f"RAW_SHARE_OUT_OF_BAND: {raw_share:.4f} (target 0.50-0.85)")
+        raise ValueError("PROGRAMME_RAW_SHARE_OUT_OF_BAND_SELECT_DIFFERENT_SOURCES")
 
     return {
         "planned_per_source": planned_per_source,
@@ -203,7 +224,16 @@ def build(job: str, request: dict) -> dict:
             raise ValueError("SELECTED_TITLE_NOT_IN_CANDIDATES")
         opener = request.get("opener") or {}
         anchor = float(opener.get("anchor_seconds", 5.0))
-        files = list(case.get("files") or [])
+        additional = request.get("additional_case_ids") or []
+        if not isinstance(additional,list) or len(additional)>20 or any(type(cid) is not str for cid in additional):
+            raise ValueError("INVALID_ADDITIONAL_CASES")
+        selected_cases = [case_id, *additional]
+        if len(set(selected_cases)) != len(selected_cases):
+            raise ValueError("DUPLICATE_CASE")
+        cases = catalog.get("cases") or {}
+        if any(cid not in cases for cid in selected_cases):
+            raise ValueError("UNKNOWN_CASE")
+        files = [dict(entry, agency=entry.get("agency") or cases[cid].get("agency")) for cid in selected_cases for entry in (cases[cid].get("files") or [])]
         if not files:
             raise ValueError("EMPTY_CASE_FILES")
         opener_index = int(opener.get("file_index", 0))
@@ -219,8 +249,18 @@ def build(job: str, request: dict) -> dict:
             usage = w.read(usage_path)
         except (OSError, ValueError):
             usage = {}
-        if usage.get(case_id) not in (None, job):
-            raise ValueError("CASE_ALREADY_USED:" + case_id)
+        for cid in selected_cases:
+            if usage.get(cid) not in (None, job):
+                raise ValueError("CASE_ALREADY_USED:" + cid)
+        used_hashes = {e.get("sha256") for cid,c in cases.items() if usage.get(cid) not in (None,job)
+                       for e in c.get("files") or [] if e.get("sha256")}
+        if len({e.get("sha256") for e in files}) != len(files) or any(e.get("sha256") in used_hashes for e in files):
+            raise ValueError("DUPLICATE_OR_RESERVED_SOURCE")
+        previous = w.safe_job(job)/"source-deficit.json"
+        if previous.is_file():
+            prior = w.read(previous).get("previous_source_hashes") or []
+            if prior and not any(e.get("sha256") not in prior for e in files):
+                raise ValueError("TOPUP_REQUIRES_NEW_VERIFIED_SOURCE")
 
         inventory = w.read(tenant / "approved-assets.json")
         rights = w.read(tenant / "rights-evidence.json")
@@ -287,7 +327,7 @@ def build(job: str, request: dict) -> dict:
             "raw_classification": "CONTINUOUS",
             "canonical_ref": entry["provenance_page"],
             "rights_evidence_ref": "rights-evidence.json",
-            "attribution": case["agency"] + " — body-worn camera footage",
+            "attribution": str(entry.get("agency") or case["agency"]) + " — body-worn camera footage",
             "planned_excerpt_seconds": planned,
         })
 
@@ -311,9 +351,16 @@ def build(job: str, request: dict) -> dict:
             usage = w.read(usage_path)
         except (OSError, ValueError):
             usage = {}
-        if usage.get(case_id) not in (None, job):
+        for cid in selected_cases:
+            if usage.get(cid) not in (None, job):
+                thumb_path.unlink(missing_ok=True)
+                raise ValueError("CASE_ALREADY_USED:" + cid)
+        latest_catalog = w.read(tenant/"source-catalog.json")
+        reserved = {e.get("sha256") for cid,c in (latest_catalog.get("cases") or {}).items()
+                    if usage.get(cid) not in (None,job) for e in c.get("files") or [] if e.get("sha256")}
+        if any(entry.get("sha256") in reserved for entry,_,_ in verified_entries):
             thumb_path.unlink(missing_ok=True)
-            raise ValueError("CASE_ALREADY_USED:" + case_id)
+            raise ValueError("DUPLICATE_OR_RESERVED_SOURCE")
 
         inventory = w.read(tenant / "approved-assets.json")
         rights = w.read(tenant / "rights-evidence.json")
@@ -331,7 +378,7 @@ def build(job: str, request: dict) -> dict:
             "rights_evidence_ref": "rights-evidence.json",
         }
         rights.setdefault("sources", {})[thumb_name] = dict(rights["sources"][opener_rel])
-        usage[case_id] = job
+        for cid in selected_cases: usage[cid] = job
 
         asset_warehouse.jsonwrite(tenant / "approved-assets.json", inventory)
         asset_warehouse.jsonwrite(tenant / "rights-evidence.json", rights)
@@ -344,7 +391,9 @@ def build(job: str, request: dict) -> dict:
         "ticket_id": str(request.get("ticket_id") or f"ticket-{case_id}-20261201"),
         "video_id": str(request.get("video_id") or f"video-{case_id}-20261201"),
         "topic_id": "topic-bodycam-compilation",
-        "config_revision": 1,
+        "config_revision": 2,
+        "case_id": case_id,
+        "case_ids": selected_cases,
         "format": "bodycam_compilation",
         "target_duration_seconds": timing["total_programme"],
         "sources": sources,

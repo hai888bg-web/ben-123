@@ -922,6 +922,36 @@ def verify_integrity(scope: str, data: dict, *, prober=None) -> dict:
     return {"status": status, "scope": scope, "ok": ok, "failed": failed, "warehouse_summary": warehouse_summary(scope)}
 
 
+def available_cases(scope: str, job: str, exclude=()) -> list[dict]:
+    """Only this tenant's verified, unused distinct footage; never use Admin fallback."""
+    _validate_scope(scope)
+    tenant = _tenant_dir(scope)
+    with tenant_lock(scope):
+        catalog = _read_optional_json(tenant/"source-catalog.json", {})
+        inventory = _read_optional_json(tenant/"approved-assets.json", {})
+        rights = _read_optional_json(tenant/"rights-evidence.json", {})
+        usage = _read_optional_json(tenant/"case-usage.json", {})
+        cases = catalog.get("cases") or {}
+        reserved = {e.get("sha256") for cid,c in cases.items() if usage.get(cid) not in (None,job)
+                    for e in c.get("files") or [] if e.get("sha256")}
+        rows = []
+        for cid,case in cases.items():
+            if cid in exclude or usage.get(cid) not in (None,job): continue
+            files = case.get("files") or []
+            hashes = [e.get("sha256") for e in files]
+            if not files or not all(hashes) or len(set(hashes)) != len(hashes) or any(h in reserved for h in hashes):continue
+            records=[(inventory.get("assets") or {}).get(e.get("asset_ref")) for e in files]
+            if not all(isinstance(rec,dict) and rec.get("rights_verified") is True
+                       and rec.get("file_sha256")==entry.get("sha256") and rec.get("integrity_verified") is True
+                       and infer_asset_state(entry,rec,rights,tenant)=="ready_for_handoff"
+                       for entry,rec in zip(files,records)):continue
+            try:seconds = sum(float(e["duration_seconds"]) for e in files)
+            except (KeyError,ValueError,TypeError):continue
+            if not math.isfinite(seconds) or seconds<=0:continue
+            rows.append({"case_id":cid,"original_seconds":round(seconds,3),
+                         "max_keep_seconds":round(seconds*.40,3),"file_count":len(files)})
+        return sorted(rows,key=lambda x:(-x["max_keep_seconds"],x["case_id"]))[:30]
+
 def list_warehouse(scope: str) -> dict:
     _validate_scope(scope)
     with tenant_lock(scope):

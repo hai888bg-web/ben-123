@@ -37,7 +37,7 @@ TRANSITIONS={
  "RESEARCHING":{"ASSET_READY","BLOCKED_ASSET","BLOCKED_RIGHTS","RETRY_WAIT","BLOCKED_TIMEOUT"},
  "ASSET_READY":{"ANALYZING","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_RIGHTS"},
  "ANALYZING":{"WAITING_EDIT_PLAN","RETRY_WAIT","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_TIMEOUT"},
- "WAITING_EDIT_PLAN":{"RENDERING","BLOCKED_QC","BLOCKED_RUNTIME","BLOCKED_ASSET","RETRY_WAIT","BLOCKED_TIMEOUT"},
+ "WAITING_EDIT_PLAN":{"RENDERING","RESEARCHING","BLOCKED_QC","BLOCKED_RUNTIME","BLOCKED_ASSET","RETRY_WAIT","BLOCKED_TIMEOUT"},
  "RENDERING":{"QC","RETRY_WAIT","WAITING_EDIT_PLAN","BLOCKED_RUNTIME","BLOCKED_QC","BLOCKED_TIMEOUT"},
  "QC":{"READY_FOR_PUBLISH","PREVIEW_READY","BLOCKED_QC","BLOCKED_TIMEOUT","WAITING_EDIT_PLAN","RESEARCHING"},
  "READY_FOR_PUBLISH":{"UPLOADING","RETRY_WAIT","BLOCKED_RUNTIME","BLOCKED_QC","BLOCKED_TIMEOUT","MISSED"},
@@ -56,7 +56,7 @@ TRANSITIONS={
 RUNNABLE_STATES=("QUEUED","RESEARCHING","ASSET_READY","ANALYZING","WAITING_EDIT_PLAN","RENDERING","RETRY_WAIT","QC","READY_FOR_PUBLISH","UPLOADING","UPLOADED_UNLISTED")
 # A rejected plan is rework for Huy, not a dead job. These codes name a plan rule the
 # renderer refused, so the job goes back for an edit instead of stopping in BLOCKED_QC.
-PLAN_FAILURE_CODES=("UNVERIFIED_CUT_BOUNDARY","UNLICENSED_RUN","KEPT_TOO_","UNDER_RETENTION","SOURCE_CLIP_TOO_SHORT","BED_","COMMENTARY_","EVIDENCE_REFS","OPENER_","OUTRO_","FINAL_DURATION","PLAN_","OVERLAY_DISABLED","NARRATION_")
+PLAN_FAILURE_CODES=("UNVERIFIED_CUT_BOUNDARY","UNLICENSED_RUN","KEPT_TOO_","UNDER_RETENTION","SOURCE_CLIP_TOO_SHORT","BED_","COMMENTARY_","EVIDENCE_REFS","OPENER_","OUTRO_","FINAL_DURATION","PROGRAMME_","PLAN_","OVERLAY_DISABLED","NARRATION_")
 PLAN_ATTEMPT_LIMIT=6
 ID=re.compile(r"[a-zA-Z0-9_-]{1,100}\Z")
 RUNTIME_BLOCK_CODES={
@@ -243,6 +243,42 @@ def replan(job,stage,reason):
  except OSError:pass
  if attempt>PLAN_ATTEMPT_LIMIT:return move(job,"BLOCKED_QC","ESCALATED_AFTER_"+str(PLAN_ATTEMPT_LIMIT)+"_ATTEMPTS:"+reason,source=stage)
  return move(job,"WAITING_EDIT_PLAN",reason,source=stage)
+def return_for_source_topup(job,detail):
+ """Called with job_lock, from WAITING_EDIT_PLAN only; preserve all admitted evidence.
+ Never mutate a committed package. Next Trang handoff uses the same job and fresh
+ admission, with at least one new independently verified source from its warehouse.
+ """
+ p=safe_job(job);r=state(job)
+ if r["state"]!="WAITING_EDIT_PLAN" or (p/"edit_plan.json").exists():
+  raise ValueError("STALE_TOPUP_STATE")
+ parents=p/"source-topups"
+ if parents.is_symlink():raise ValueError("UNSAFE_TOPUP_PATH")
+ count=sum(1 for x in parents.iterdir() if x.is_dir()) if parents.exists() else 0
+ detail=dict(detail,topup_number=count+1)
+ if count>=3:
+  jsonwrite(p/"source-deficit.json",detail)
+  move(job,"BLOCKED_ASSET","SOURCE_TOPUP_LIMIT",source=r["state"])
+  return {"status":"BLOCKED_ASSET",**detail,"reason":"SOURCE_TOPUP_LIMIT"}
+ box=parents/(str(count+1)+"-"+str(time.time_ns()));box.mkdir(parents=True,mode=0o700)
+ names=["production_package.json","candidate-package.json","admission.json","assets",
+        "analysis-receipt.json","plan-shortage.json","source-deficit.json","plan-rejection.json","plan-attempts.json","plan-warnings.json"]
+ names.extend(x.name for x in p.glob("analysis-*") if x.is_dir())
+ moved=[]
+ try:
+  for name in dict.fromkeys(names):
+   src=p/name
+   if src.is_symlink():raise ValueError("UNSAFE_TOPUP_ARTIFACT")
+   if src.exists():os.replace(src,box/name);moved.append(name)
+  jsonwrite(p/"source-deficit.json",detail)
+  move(job,"RESEARCHING","NEED_MORE_SOURCES",source="WAITING_EDIT_PLAN",reset_attempt=True)
+ except Exception:
+  (p/"source-deficit.json").unlink(missing_ok=True)
+  for name in reversed(moved):os.replace(box/name,p/name)
+  box.rmdir()
+  raise
+ return {"status":"NEED_MORE_SOURCES","state":"RESEARCHING",**detail,
+         "hint":"Trang: use warehouse_candidates and add new verified source(s), same job; do not reuse an identical package."}
+
 def require_production_access(scope):
  import publisher_bridge
  if not publisher_bridge.production_enabled(scope):raise ValueError("PRODUCTION_GATE_CLOSED")
@@ -745,7 +781,7 @@ def summary(scope=None):
   has_candidate=has_package=has_admission=has_analysis=has_plan=has_render=has_trusted_qc=False
   case_id=rev_usage.get(r["id"])
   video_id=None
-  plan_rejection=qc_summary=duy_stage=duy_upload=release_status=None
+  plan_rejection=qc_summary=duy_stage=duy_upload=release_status=source_deficit=None
   try:
    p=safe_job(r["id"])
    cand_p=p/"candidate-package.json"
@@ -760,7 +796,9 @@ def summary(scope=None):
    pkg=_safe_json_read(pkg_p) or _safe_json_read(cand_p)
    if isinstance(pkg,dict):
     video_id=pkg.get("video_id")
-    if not case_id and pkg.get("case_id"):case_id=pkg.get("case_id")
+    if pkg.get("case_id"):case_id=pkg.get("case_id")
+   if r["state"] in ("RESEARCHING","BLOCKED_ASSET"):
+    source_deficit=_safe_json_read(p/"source-deficit.json")
    pr=_safe_json_read(p/"plan-rejection.json")
    if isinstance(pr,dict):
     plan_rejection={
@@ -859,6 +897,7 @@ def summary(scope=None):
    "has_trusted_qc":has_trusted_qc,
   }
   if plan_rejection is not None:item["plan_rejection"]=plan_rejection
+  if isinstance(source_deficit,dict):item["source_deficit"]=source_deficit
   if qc_summary is not None:item["qc_summary"]=qc_summary
   if duy_stage is not None:item["duy_stage"]=duy_stage
   if duy_upload is not None:item["duy_upload"]=duy_upload

@@ -572,8 +572,11 @@ def main() -> None:
     # ---- duration -------------------------------------------------------
     measured = media["duration"]
     claimed = float(manifest["artifact"]["duration_seconds"])
+    duration_issues=duration_verdict(measured, claimed, receipt.get("bytes"), video.stat().st_size)
+    if contract.strict_edit_policy(package) and not contract.MIN_SECONDS-contract.TIME_TOLERANCE<=measured<=contract.MAX_SECONDS+contract.TIME_TOLERANCE:
+        duration_issues.append("PROGRAMME_DURATION_OUT_OF_BAND")
     record_check(checks, warnings, "duration",
-                 duration_verdict(measured, claimed, receipt.get("bytes"), video.stat().st_size),
+                 duration_issues,
                  {"measured_seconds": round(measured, 3), "claimed_seconds": claimed,
                   "size_bytes": video.stat().st_size, "band": [1200, 1500],
                   "tolerance": contract.DURATION_TOLERANCE})
@@ -614,9 +617,14 @@ def main() -> None:
             "silent_seconds_inside_kept": round(dead_total, 2),
             "dead_air": sorted(dead, key=lambda x: -x["seconds"])[:5],
         }
-        retention_evidence[sid]["target_ratio"] = [contract.TARGET_MIN_RATIO, contract.TARGET_MAX_RATIO]
-        retention_evidence[sid]["accepted_ratio"] = [contract.MIN_RATIO, contract.MAX_RATIO]
-        ratio_issue = ratio_warning(ratio)
+        retention_evidence[sid]["target_ratio"] = list(contract.target_retention_limits(package))
+        retention_evidence[sid]["accepted_ratio"] = list(contract.retention_limits(package))
+        if contract.strict_edit_policy(package):
+            low,high=contract.retention_limits(package)
+            ratio_issue=("KEPT_TOO_LITTLE" if kept<low*source_duration[sid]-contract.RATIO_ROUNDING_SECONDS
+                         else "KEPT_TOO_MUCH" if kept>high*source_duration[sid]+contract.RATIO_ROUNDING_SECONDS else None)
+        else:
+            ratio_issue = ratio_warning(ratio)
         if ratio_issue:
             retention_failures.append(f"{ratio_issue.split(':', 1)[0]}:{sid}:{ratio:.4f}")
         if abs(kept - claimed_kept) > 0.01:

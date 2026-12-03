@@ -15,7 +15,7 @@ PLAN_RULES={
  "model":"Pick the beats that carry the case: the strongest exchange, the moment it turns, the outcome. Drop the waiting, the procedure, the repetition.",
  "boundaries":"Prefer gaps listed in cut_points. If none is near, a bounded timestamp cut is allowed with a warning; do not stop the job for this.",
  "length":"One kept stretch may not run longer than 180 seconds, so no unlicensed run goes past three minutes.",
- "ratio":"Target 10–35% retained footage per source (±5pp tolerance: 5–40% accepted; <5% or >40% rejected). Keep source-rights usage cap and max 180s continuous run. Whole-film duration target 20–25 minutes is advisory.",
+ "ratio":"New production package revision 2 keeps 20–40% of EACH original source; 20–25 minute programme, footage share 50–85%. Under target means continue planning or obtain verified sources via Trang; never loop or pad. Historic revision 1 only retains its prior policy.",
  "outro":"Outro closing card defaults to ~15 seconds (12–18 seconds accepted).",
  "commentary":"Write factual commentary for each source. Use multiple segments when necessary: commentary can be a list of {text, bed_start} objects; each bed is at most 240 seconds. Cover the verified context and avoid filler or invented facts. Aim for the actual package budget; advisory warnings are not the target.",
  "bed":"Choose bed_start within that source with room for the measured narration. If close to the end, the renderer can move the whole bed earlier to fit real audio; it never cuts speech or loops footage.",
@@ -34,9 +34,15 @@ def analysis_content(job):
  p=w.safe_job(job);rec=w.read(p/"analysis-receipt.json");d=(p/rec["directory"]).resolve()
  if d.parent!=p.resolve() or w.digest(d/"analysis_manifest.json")!=rec["manifest_sha256"]:raise ValueError("BLOCKED_HASH")
  man=w.read(d/"analysis_manifest.json");package=w.read(p/"production_package.json");out=[]
+ if plan_contract().strict_edit_policy(package) and man.get("package_sha256")!=w.digest(p/"production_package.json"):
+  raise ValueError("ANALYSIS_PACKAGE_HASH_MISMATCH")
  planned={x["source_id"]:float(x.get("planned_excerpt_seconds",0)) for x in package["sources"]}
  for entry in man["sources"]:
   sid=entry["source_id"];base=d/sid
+  for name in ("metadata.json","transcript.json","silences.json","factcheck_ocr.json"):
+   expected=(entry.get("files") or {}).get(name)
+   if expected and w.digest(base/name)!=expected:raise ValueError("ANALYSIS_FILE_HASH_MISMATCH")
+   if plan_contract().strict_edit_policy(package) and not expected:raise ValueError("ANALYSIS_FILE_HASH_MISSING")
   transcript=w.read(base/"transcript.json");ocr=w.read(base/"factcheck_ocr.json")
   silences=w.read(base/"silences.json")
   duration=round(float(w.read(base/"metadata.json")["duration_s"]),3)
@@ -84,6 +90,24 @@ def analysis_content(job):
       if end-start>=3.0:spans.append([start,end])
       start,end=row["cut_before"],row["cut_after"]
     if start is not None and end-start>=3.0:spans.append([start,end])
+   # Non-destructive silence rough-cut suggestions (like Auto-Editor).
+   # Only omit a silence interval if ASR did not identify speech there; Huy may
+   # restore visually meaningful silent actions based on original-time evidence.
+   if plan_contract().strict_edit_policy(package):
+    cleaned=[]
+    for a,b in spans:
+     pieces=[(a,b)]
+     for quiet in silences:
+      lo,hi=float(quiet["start"])+.35,float(quiet["end"])-.35
+      if hi-lo<2 or any(x["start"]<hi and x["end"]>lo for x in rows):continue
+      next_pieces=[]
+      for x,y in pieces:
+       if hi<=x or lo>=y:next_pieces.append((x,y));continue
+       if lo-x>=3:next_pieces.append((x,lo))
+       if y-hi>=3:next_pieces.append((hi,y))
+      pieces=next_pieces
+     cleaned.extend([list(x) for x in pieces])
+    spans=cleaned
    # Keep a duration-weighted sample over the full source, not its first ten excerpts.
    spans=sorted(spans)
    total_span=sum(b-a for a,b in spans)
@@ -121,8 +145,7 @@ def analysis_content(job):
    ratio=round(sum(e-s for s,e in spans)/duration,3)
    return [[round(a,3),round(b,3)] for a,b in spans],ratio
   c=plan_contract()
-  max_ratio=getattr(c,"TARGET_MAX_RATIO",TARGET_MAX_RATIO)
-  min_ratio=getattr(c,"TARGET_MIN_RATIO",TARGET_MIN_RATIO)
+  min_ratio,max_ratio=c.target_retention_limits(package)
   fallback=max(min_ratio*duration,c.MIN_SECONDS*.70/max(1,len(man["sources"])))
   budget=min(max_ratio*duration,max(min_ratio*duration,planned.get(sid) or fallback))
   suggested,suggested_ratio=suggest(budget)
@@ -141,6 +164,9 @@ def analysis_content(job):
    "suggested_keep":suggested,"suggested_ratio":suggested_ratio,
    "transcript":rows,
    "longest_silence_seconds":round(max([float(s["end"])-float(s["start"]) for s in silences],default=0),2),
+   "dead_air_intervals":[[round(float(s["start"]),3),round(float(s["end"]),3)] for s in silences
+                         if float(s["end"])-float(s["start"])>=2.0][:200],
+   "editing_note":"Use complete speech beats plus visually important action. Silence alone is not proof of inactivity; cross-check OCR/frames. All timestamps refer to the original file; no destructive pre-cut.",
    "cut_points":cut_points,
    "ocr":[{"i":i,"at":round(float(x["time_s"]),1),"text":" | ".join(str(y) for y in (x.get("texts") or []))}
           for i,x in enumerate(ocr)]})
@@ -148,7 +174,9 @@ def analysis_content(job):
   "target_duration_seconds":package.get("target_duration_seconds"),
   "planned_excerpt_total_seconds":package.get("planned_excerpt_total_seconds"),
   "estimated_commentary_seconds":(package.get("original_contribution_plan") or {}).get("estimated_commentary_seconds"),
-  "estimated_outro_seconds":(package.get("original_contribution_plan") or {}).get("estimated_outro_seconds")}}
+  "estimated_outro_seconds":(package.get("original_contribution_plan") or {}).get("estimated_outro_seconds"),
+  "retention_range":list(plan_contract().target_retention_limits(package)),
+  "programme_duration_required":plan_contract().strict_edit_policy(package)}}
 def safe_windows(transcript,silences,duration):
  from cutpoints import windows
  return windows(transcript,silences,duration)
@@ -216,9 +244,13 @@ def film_policy(total,raw):
   out.append(f"FOOTAGE_SHARE_WARN: {share:.2f}, target 0.50-0.85, "+("within" if state=="warn" else "outside")+f" ±{c.RATIO_TOLERANCE:.0%} points")
  return out
 
-def source_kept_policy(sid,kept_seconds,duration):
+def source_kept_policy(sid,kept_seconds,duration,package=None):
  """Enforce 10–35% per-source retention target with ±5pp tolerance (5–40% accepted)."""
  c=plan_contract();out=[]
+ if c.strict_edit_policy(package or {}):
+  try:c.check_usage(kept_seconds,duration,sid,package)
+  except c.Blocked as error:raise ValueError(str(error))
+  return out
  if kept_seconds<=0:raise ValueError(f"NO_SOURCE_FOOTAGE:{sid}")
  share=kept_seconds/duration if duration else 1.0
  low=getattr(c,"TARGET_MIN_RATIO",TARGET_MIN_RATIO)
@@ -253,6 +285,11 @@ def validate_plan_with_tolerance(plan,package,package_hash,sources,total,raw):
  try:c.validate_plan(plan,package,package_hash,sources)
  except c.Blocked as error:raise ValueError("PLAN_REJECTED:"+str(error))
  return film_policy(total,raw)
+
+class PlanDeficit(ValueError):
+ def __init__(self,detail):
+  self.detail=detail
+  super().__init__("PLAN_NEEDS_MORE_CONTENT")
 
 def build_plan(job,request):
  p=w.safe_job(job);package=w.read(p/"production_package.json");package_hash=w.digest(p/"production_package.json")
@@ -305,7 +342,13 @@ def build_plan(job,request):
    # Promote just the anchor clip; the remaining beats retain chronological order.
    merged.insert(0,merged.pop(anchor_index))
   kept_seconds=sum(b-a for a,b in merged)
-  warnings.extend(source_kept_policy(sid,kept_seconds,duration))
+  try:warnings.extend(source_kept_policy(sid,kept_seconds,duration,package))
+  except ValueError as error:
+   if plan_contract().strict_edit_policy(package) and str(error).startswith(("KEPT_TOO_LITTLE","NO_SOURCE_FOOTAGE")):
+    raise PlanDeficit({"reason":"PLAN_NEEDS_MORE_CONTENT","source_id":sid,
+       "missing_raw_seconds":round(max(0,.20*duration-kept_seconds),3),
+       "minimum_retention":.20,"package_sha256":package_hash})
+   raise
   for index,(start,end) in enumerate(merged):
    timeline.append({"id":f"src-{sid}-{index+1}","type":"source","source_id":sid,
                     "start":round(start,3),"end":round(end,3),
@@ -345,6 +388,15 @@ def build_plan(job,request):
  plan={"schema_version":"htg.edit-plan.v3",**{k:package[k] for k in ("batch_id","ticket_id","video_id","config_revision")},
        "package_sha256":package_hash,"timeline":timeline,"factcheck_reviews":reviews,"outro_card":outro}
  total=raw+bed_total+outro_d
+ if plan_contract().strict_edit_policy(package):
+  if total < 1200-0.15 or raw < .50*total-0.001:
+   raise PlanDeficit({"reason":"PLAN_NEEDS_MORE_CONTENT","planned_seconds":round(total,3),
+      "kept_seconds":round(raw,3),"minimum_programme_seconds":1200,
+      "missing_programme_seconds":round(max(0,1200-total),3),
+      "missing_raw_seconds":round(max(0,600-raw,.50*total-raw),3),
+      "package_sha256":package_hash})
+  if total>1500+0.15 or raw/total>.85+1e-6:
+   raise ValueError("PLAN_OVER_BUDGET_REVISE_WITHIN_20_40")
  warnings.extend(film_policy(total,raw))
  add_warnings(plan,warnings)
  sources={row["source_id"]:{"duration_seconds":float(row["duration_seconds"]),"actual_duration":float(row["duration_seconds"])} for row in package["sources"]}
@@ -458,9 +510,9 @@ def rejection_hint(reason):
  if reason.startswith("UNLICENSED_RUN"):
   return "Split that stretch into beats of at most 180 seconds at internal word gaps. No source stretch may play longer than three minutes."
  if reason.startswith(("KEPT_TOO_LITTLE","UNDER_RETENTION")):
-  return "Keep 10–35% of that source (at least 5% minimum within ±5pp tolerance): pick more beats."
+  return "New jobs must keep 20–40% of each original source. Select more verified story/action beats; if unavailable, request more suitable sources from Trang."
  if reason.startswith("KEPT_TOO_MUCH"):
-  return "Keep 10–35% of that source (at most 40% within ±5pp tolerance): drop the weakest beats and let the commentary explain them."
+  return "Do not exceed 40% of an original source. Drop weak beats; do not loop or repeat footage."
  if reason.startswith("COMMENTARY_MISSING"):
   return "Write one commentary for that source that tells the audience what the kept beats left out and why it matters."
  if reason.startswith("BED_TOO_SHORT") or reason.startswith("BED_TOO_LONG"):
@@ -663,7 +715,20 @@ def handle(req):
   if path.exists():return {"status":"CANDIDATE_ALREADY_SUBMITTED"}
   if data.get("schema_version")==package_builder.REQUEST or ("case_id" in data and "titles" in data):
    try:data=package_builder.build(job,data)
+   except package_builder.SourceDeficit as error:
+    import asset_warehouse
+    excluded=[data.get("case_id"),*(data.get("additional_case_ids") or [])]
+    detail={**error.detail,"job_id":job,"owner":"Trang","warehouse_candidates":asset_warehouse.available_cases(scope,job,excluded)}
+    old={}
+    try:old=w.read(p/"source-deficit.json")
+    except (OSError,ValueError):pass
+    for key in ("previous_source_hashes","topup_number"):
+     if key in old:detail[key]=old[key]
+    w.jsonwrite(p/"source-deficit.json",detail)
+    return {"status":"NEED_MORE_SOURCES",**detail,"hint":"Choose additional_case_ids from this tenant warehouse, or research/verify more sources, then resubmit the same job. No new job."}
    except (ValueError,OSError,KeyError) as error:return {"status":"PACKAGE_REJECTED","reason":str(error)}
+  elif r["mode"]=="production":
+   return {"status":"PACKAGE_REJECTED","reason":"PRODUCTION_PACKAGE_MUST_USE_VERIFIED_BUILDER"}
   w.jsonwrite(path,data)
   return {"status":"RECEIVED_PENDING_RIGHTS_ADMISSION","state":r["state"],"candidate_sha256":w.digest(path)}
  if action=="plan":
@@ -673,13 +738,48 @@ def handle(req):
   if data.get("schema_version")==PLAN_REQUEST or ("sources" in data and "outro_card" in data and "timeline" not in data):
    data.setdefault("schema_version",PLAN_REQUEST)
    try:data=build_plan(job,data)
+   except PlanDeficit as error:
+    import asset_warehouse
+    pkg=w.read(p/"production_package.json")
+    prior={}
+    try:prior=w.read(p/"plan-shortage.json")
+    except (OSError,ValueError):pass
+    repeated=prior.get("package_sha256")==error.detail["package_sha256"]
+    if repeated:
+     with w.job_lock(job):
+      if w.state(job)["state"]!="WAITING_EDIT_PLAN" or (p/"edit_plan.json").exists():
+       return {"status":"BLOCKED_STATE","state":w.state(job)["state"]}
+      detail={**error.detail,"owner":"Trang","job_id":job,
+              "previous_source_hashes":[x["file_sha256"] for x in pkg["sources"]],
+              "warehouse_candidates":asset_warehouse.available_cases(scope,job,pkg.get("case_ids") or [pkg.get("case_id")])}
+      return w.return_for_source_topup(job,detail)
+    w.jsonwrite(p/"plan-shortage.json",error.detail)
+    return {"status":"CONTINUE_PLAN",**error.detail,"hint":"Select additional verified non-overlapping beats within 20–40% per source and write factual commentary. If still short on the next submission, the same job automatically returns to Trang for warehouse top-up. No filler, loops, or synthetic completion."}
    except ValueError as error:return {"status":"PLAN_REJECTED","reason":str(error),"hint":rejection_hint(str(error))}
+  elif plan_contract().strict_edit_policy(w.read(p/"production_package.json")):
+   return {"status":"PLAN_REJECTED","reason":"USE_VERIFIED_PLAN_BUILDER"}
   w.jsonwrite(p/"edit_plan.json",data)
   return {"status":"RECEIVED_NOT_VERIFIED","state":r["state"],"warnings":data.get("warnings") or []}
  if action=="analysis":
   if role not in ("Huy","Sỹ") or not (p/"analysis-receipt.json").is_file():return {"status":"BLOCKED_ANALYSIS"}
   try:content=analysis_content(job)
   except (OSError,ValueError,KeyError) as error:return {"status":"BLOCKED_ANALYSIS","reason":type(error).__name__}
+  query=coerce_payload(req.get("payload"))
+  if isinstance(query,dict) and query.get("source_id") is not None:
+   sid=query["source_id"]
+   src=next((x for x in content["sources"] if x["source_id"]==sid),None)
+   if src is None:return {"status":"INVALID_ANALYSIS_SOURCE"}
+   try:a,b=float(query["start"]),float(query["end"])
+   except (KeyError,TypeError,ValueError):return {"status":"INVALID_ANALYSIS_WINDOW"}
+   if not 0<=a<b<=src["duration_seconds"] or b-a>180:return {"status":"INVALID_ANALYSIS_WINDOW"}
+   base=p/w.read(p/"analysis-receipt.json")["directory"]/sid
+   rows=w.read(base/"transcript.json")
+   selected=[{"i":i,**row} for i,row in enumerate(rows) if float(row["end"])>a and float(row["start"])<b]
+   points=[[round(max(a,x),3),round(min(b,y),3)] for x,y in safe_windows(rows,w.read(base/"silences.json"),src["duration_seconds"]) if y>=a and x<=b]
+   return {"status":"ANALYSIS_WINDOW","source_id":sid,"original_range":[a,b],
+           "transcript":selected,"cut_points":points[:1000],
+           "dead_air_intervals":[x for x in src["dead_air_intervals"] if x[1]>=a and x[0]<=b],
+           "ocr":[x for x in src["ocr"] if a<=x["at"]<=b]}
   # A model turn truncates one large receipt. Keep the main receipt small and publish each
   # source under its own read-only receipt that the same bot may fetch by id.
   summary=[]
@@ -714,7 +814,7 @@ def handle(req):
      "blocks":blocks,"receipt_id":rid})
   return {"status":"ANALYSIS_READY","manifest":content["manifest"],"opener":content["opener"],
     "sources":summary,"plan_rules":PLAN_RULES,"programme_budget":content["programme_budget"],
-    "note":"Read each receipt_id and use the verified evidence. Aim for the package target, not merely the minimum retention: sum all kept ranges, plan factual commentary to fill the remaining budget, and use multiple commentary segments when needed. Suggested ranges may be shorter than planned; extend/select safe verified ranges within per-source limits. Do not invent facts or add filler. Advisory warnings are not a target; if safe evidence cannot support the requested duration, report the shortage clearly."}
+    "note":"Read each receipt_id; review the actual speech and visual evidence. Use original-time EDL, 20–40% per source on revision 2, target package budget 20–25 minutes. No filler/repeating. Select more eligible action/speech within each source if short; a repeated short plan returns the same job to Trang's warehouse. Historic revision 1 remains advisory."}
  return {"status":"INVALID_ACTION"}
 def tick():
  for p in [x for x in sorted((ROOT/"requests").glob("*.json")) if not (ROOT/"receipts"/x.name).exists()][:50]:

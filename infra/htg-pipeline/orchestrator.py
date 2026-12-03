@@ -195,6 +195,9 @@ def decide(state, reason, same_reason_seen, attempts, retry_stage, limits=None, 
     limits = limits or {}
     max_attempts = int(limits.get("max_attempts", 5))
     kind = classify(state, reason)
+    if str(reason or "").startswith("SOURCE_TOPUP_LIMIT"):
+        return {"action":"escalate_to_operator","stage":None,"expensive":False,
+                "code":"source_topup_limit","note":"Thiếu nguồn sau số lần bổ sung an toàn; chờ Trang/operator, không tạo job trùng."}
 
     if kind["code"] in ("done", "superseded", "missed"):
         return {

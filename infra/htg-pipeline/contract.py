@@ -28,6 +28,20 @@ RATIO_TOLERANCE = .05
 MIN_RATIO = .05
 MAX_RATIO = .40
 MAX_KEPT_RATIO = TARGET_MAX_RATIO
+# New production packages use config revision 2. Previously admitted revision 1
+# artifacts retain their historical contract; new jobs may not use that escape hatch.
+EDIT_POLICY_REVISION = 2
+NEW_MIN_RATIO, NEW_MAX_RATIO = .20, .40
+
+def strict_edit_policy(package):
+    return type(package.get("config_revision")) is int and package["config_revision"] >= EDIT_POLICY_REVISION
+
+def retention_limits(package):
+    return (NEW_MIN_RATIO, NEW_MAX_RATIO) if strict_edit_policy(package) else (MIN_RATIO, MAX_RATIO)
+
+def target_retention_limits(package):
+    return (NEW_MIN_RATIO, NEW_MAX_RATIO) if strict_edit_policy(package) else (TARGET_MIN_RATIO, TARGET_MAX_RATIO)
+
 OUTRO_TARGET_SECONDS = 15.0
 OUTRO_MIN_SECONDS = 12.0
 OUTRO_MAX_SECONDS = 18.0
@@ -171,11 +185,12 @@ def intervals(rows, duration, name):
     return sum(e-s for s,e in pairs)
 
 
-def check_usage(kept, duration, name):
-    """Per-source retention: target 10-35%, accepted within ±5pp tolerance (5-40%)."""
+def check_usage(kept, duration, name, package=None):
+    """New jobs retain 20–40% of each original source; old admitted packages stay readable."""
+    low, high = retention_limits(package or {})
     require(kept > 0,f"NO_SOURCE_FOOTAGE:{name}")
-    require(kept >= MIN_RATIO*duration-RATIO_ROUNDING_SECONDS,f"KEPT_TOO_LITTLE:{name}")
-    require(kept <= MAX_RATIO*duration+RATIO_ROUNDING_SECONDS,f"KEPT_TOO_MUCH:{name}")
+    require(kept >= low*duration-RATIO_ROUNDING_SECONDS,f"KEPT_TOO_LITTLE:{name}")
+    require(kept <= high*duration+RATIO_ROUNDING_SECONDS,f"KEPT_TOO_MUCH:{name}")
 
 
 check_ratio = check_usage
@@ -224,7 +239,7 @@ def validate_package(package, admission, package_sha, asset_root=None, verify_me
                 and trusted.get("rights_evidence_ref")==evidence
                 and trusted.get("file_sha256")==h,"RIGHTS_OR_HASH_NOT_VERIFIED")
         kept=number(row.get("planned_excerpt_seconds"),"planned_excerpt_seconds")
-        check_usage(kept,duration,sid)
+        check_usage(kept,duration,sid,p)
         if row.get("planned_excerpt_ranges"):
             pairs=[(number(r.get("start"),"range.start"),number(r.get("end"),"range.end"))
                    for r in seq(row["planned_excerpt_ranges"],"planned_excerpt_ranges")]
@@ -372,7 +387,7 @@ def validate_plan(plan, package, package_sha, sources, commentary_seconds=None):
         require(segments,f"COMMENTARY_REQUIRED:{sid}")
         require(spoken_by_source[sid],f"COMMENTARY_REQUIRED:{sid}")
         unique=intervals(segments,limit_of(sid),sid)
-        check_usage(unique,limit_of(sid),sid)
+        check_usage(unique,limit_of(sid),sid,package)
         retained[sid]=unique
     outro=mapping(p.get("outro_card"),"outro_card")
     outro_d=OUTRO_TARGET_SECONDS if outro.get("duration") is None else number(outro.get("duration"),"outro.duration")
@@ -383,7 +398,13 @@ def validate_plan(plan, package, package_sha, sources, commentary_seconds=None):
                     for r in rows if r.get("type")=="commentary")
     total=raw+bed_seconds+outro_d
     require(total>0 and raw>0,"INVALID_PROGRAMME_DURATION")
-    # Whole-film duration and footage ratio are advisory; bridge logs deviations.
+    # New packages may not ship short or rely on filler/looping. Allow only
+    # sub-frame numerical drift; measured narration is rechecked by renderer.
+    if strict_edit_policy(package):
+        require(MIN_SECONDS-TIME_TOLERANCE <= total <= MAX_SECONDS+TIME_TOLERANCE,
+                "PROGRAMME_DURATION_OUT_OF_BAND")
+        require(.50-1e-6 <= raw/total <= .85+1e-6,"PROGRAMME_FOOTAGE_SHARE")
+    # Historical revision 1 packages retain their previous advisory policy.
     return {"raw_seconds":raw,"bed_seconds":bed_seconds,"retained_by_source":retained,
             "commentary_ids":[r["id"] for r in rows if r.get("type")=="commentary"],
             "outro_seconds":outro_d,"total_seconds":total}
