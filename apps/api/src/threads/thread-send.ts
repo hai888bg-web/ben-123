@@ -53,7 +53,7 @@ export async function sendAsUser(
     ? { provider: deps.env.defaultProvider, model: deps.env.defaultModel }
     : null;
   const deviceKey = nativeSessionId && target.kind === "bot" && input.nativeCalendarDeviceKey;
-  return sendThreadMessage(
+  const sent = await sendThreadMessage(
     {
       ...deps,
       maxAttachmentsPerMessage: deps.env.maxAttachmentsPerMessage,
@@ -82,6 +82,7 @@ export async function sendAsUser(
     }
     throw error;
   });
+  return sent;
 }
 
 /** Thread events after which a task may read differently. Progress and activity change nothing. */

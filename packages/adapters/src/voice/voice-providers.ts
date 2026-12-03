@@ -1,3 +1,4 @@
+import { ai33Voice } from "../providers/voice/ai33/ai33-voice.js";
 import { cartesiaVoice } from "../providers/voice/cartesia/cartesia-voice.js";
 import { elevenlabsVoice } from "../providers/voice/elevenlabs/elevenlabs-voice.js";
 import { fishAudioVoice } from "../providers/voice/fish-audio/fish-audio-voice.js";
@@ -15,6 +16,7 @@ import type { VoiceProviderDefinition } from "./voice-provider-descriptor.js";
  */
 export const voiceProviders = {
   macos: macOsVoice,
+  ai33: ai33Voice,
   elevenlabs: elevenlabsVoice,
   openai: openaiVoice,
   cartesia: cartesiaVoice,

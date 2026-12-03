@@ -17,6 +17,7 @@ import {
 import type { Actor, McpServer, McpServerConfigInput } from "@rakazo/contracts";
 import {
   ConnectionSetupError,
+  ENTERPRISE_ERROR_CODES,
   MCP_SERVER_IN_ORGANIZATION,
   mcpOAuthEnvReferences,
 } from "@rakazo/contracts";
@@ -34,11 +35,16 @@ import { isAdmin } from "../auth/admins.js";
 import type { RouterDeps } from "../router.js";
 import { computerContext } from "../routes/shared.js";
 import { userAddedAvailability } from "../spaces/name-claims.js";
+import { isEmployeeActor } from "../threads/thread-target.js";
 import type { McpSecretMaterial } from "./mcp-material.js";
 import { legacyMcpArgs } from "./mcp-material.js";
 
 /** Who is looking: their Space, and the organization they manage there, if any. */
-export type McpViewer = { spaceId: string; managedOrganizationId: string | null };
+export type McpViewer = {
+  spaceId: string;
+  managedOrganizationId: string | null;
+  isEmployee?: boolean;
+};
 
 export function mcpServerDto(
   row: {
@@ -77,8 +83,8 @@ export function mcpServerDto(
   const organizationId = row.organizationId ?? null;
   const keysOf = (value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value) : [];
-  const envKeys = keysOf(row.env);
-  const headerKeys = keysOf(row.headers);
+  const envKeys = viewer.isEmployee ? [] : keysOf(row.env);
+  const headerKeys = viewer.isEmployee ? [] : keysOf(row.headers);
   return {
     id: row.id,
     // An organization's server is in no one Space; it reads as in the viewer's.
@@ -87,24 +93,25 @@ export function mcpServerDto(
     name: row.name,
     description: row.description,
     transport: row.transport as McpServer["transport"],
-    endpoint: row.endpoint,
-    command: row.command,
-    hasArgs: row.hasArgs || legacyMcpArgs(row.args).length > 0,
+    endpoint: viewer.isEmployee ? null : row.endpoint,
+    command: viewer.isEmployee ? null : row.command,
+    hasArgs: viewer.isEmployee ? false : row.hasArgs || legacyMcpArgs(row.args).length > 0,
     envKeys,
-    fileKeys: keysOf(row.files),
+    fileKeys: viewer.isEmployee ? [] : keysOf(row.files),
     headerKeys,
     installId: row.installId ?? null,
     // A lone OAuth generation marker keeps a secret row without holding a credential.
-    hasSecret: row.secretId !== null && oauth.credential,
+    hasSecret: viewer.isEmployee ? false : row.secretId !== null && oauth.credential,
     // A successful remote probe with a saved bearer token needs no OAuth grant.
-    oauthStatus:
-      oauth.status === "reconnect" &&
-      oauth.hasBearerToken &&
-      row.transport !== "stdio" &&
-      row.healthStatus === "ok"
+    oauthStatus: viewer.isEmployee
+      ? "none"
+      : oauth.status === "reconnect" &&
+          oauth.hasBearerToken &&
+          row.transport !== "stdio" &&
+          row.healthStatus === "ok"
         ? "none"
         : oauth.status,
-    oauthClientId: oauth.clientId,
+    oauthClientId: viewer.isEmployee ? null : oauth.clientId,
     enabled: row.enabled,
     verbatimResults: row.verbatimResults ?? false,
     revision: row.revision,
@@ -116,7 +123,9 @@ export function mcpServerDto(
     }),
     allBots: row.allBots ?? false,
     organization: organizationId !== null,
-    manageable: organizationId === null || organizationId === viewer.managedOrganizationId,
+    manageable: viewer.isEmployee
+      ? false
+      : organizationId === null || organizationId === viewer.managedOrganizationId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -322,6 +331,13 @@ export function createMcpServers(deps: RouterDeps, mcpOAuth: McpOAuthBroker) {
     return display;
   };
   const prepareMcpServer = async (actor: Actor, input: McpServerConfigInput) => {
+    if (await isEmployeeActor(deps.prisma, actor)) {
+      throw new ClientError(
+        "FORBIDDEN",
+        "Employees cannot configure MCP servers.",
+        ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+      );
+    }
     await assertMcpRemoteEndpoint("endpoint" in input ? input.endpoint : null, deps);
     if (input.transport === "stdio") {
       await assertMcpStdioCommand(input.command, actor, deps);
@@ -421,6 +437,13 @@ export async function mcpViewer(
   prisma: RouterDeps["prisma"],
   actor: Pick<Actor, "spaceId" | "userId">,
 ): Promise<McpViewer> {
+  if (await isEmployeeActor(prisma, actor)) {
+    return {
+      spaceId: actor.spaceId,
+      managedOrganizationId: null,
+      isEmployee: true,
+    };
+  }
   return {
     spaceId: actor.spaceId,
     managedOrganizationId: await managedOrganizationId(prisma, actor),

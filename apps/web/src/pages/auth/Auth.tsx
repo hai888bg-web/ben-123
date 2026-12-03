@@ -28,9 +28,11 @@ import { fetchAuthCapabilities } from "../../lib/auth/auth-capabilities";
 import { newAccountDestination, signInNext } from "../../lib/auth/sign-in-next";
 import { holdSsoAutoStart, ssoAutoStartAllowed } from "../../lib/auth/sso-auto-start";
 import { runSsoFlow } from "../../lib/auth/sso-flow";
+import { IS_EMPLOYEE_EDITION } from "../../lib/enterprise/edition";
 import { desktopBridge, windowChromeKind } from "../../lib/platform/desktop";
 import { clearSpaceSelection } from "../../lib/query/rpc";
 import { authErrorText, credentialIssueText } from "../../lib/query/user-error";
+import { EmployeeSignInForm } from "../enterprise/employee/EmployeeSignInForm";
 
 type AuthMode = "in" | "up" | "forgot";
 
@@ -46,6 +48,17 @@ export function AuthPage({
   /** Where the form lives when another screen shows it in place of sign-in's own address. */
   at?: string;
 }) {
+  const { t } = useLingui();
+  const [searchParams] = useSearchParams();
+  if (IS_EMPLOYEE_EDITION && mode === "in") {
+    const code = searchParams.get("error");
+    const initialError = code ? authErrorText({ code }, t`Could not continue`) : null;
+    return <EmployeeSignInForm initialError={initialError} Frame={AuthFrame} />;
+  }
+  return <StandardAuthPage mode={mode} at={at} />;
+}
+
+function StandardAuthPage({ mode, at }: { mode: AuthMode; at?: string }) {
   const { t } = useLingui();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
@@ -101,7 +114,7 @@ export function AuthPage({
     ) : presented && mode === "in" ? (
       <Trans>Welcome back</Trans>
     ) : mode === "in" ? (
-      <Trans>Sign in to Rakazo</Trans>
+      <Trans>Sign in to HT-Group</Trans>
     ) : mode === "up" ? (
       <Trans>Create your account</Trans>
     ) : (
@@ -709,12 +722,14 @@ export function AuthFrame({
   title,
   surface = false,
   leading,
+  hideDesktopServerAction = false,
   onSubmit,
   children,
 }: {
   title: React.ReactNode;
   surface?: boolean;
   leading?: React.ReactNode;
+  hideDesktopServerAction?: boolean;
   onSubmit: (event: React.FormEvent) => void;
   children: React.ReactNode;
 }) {
@@ -761,7 +776,7 @@ export function AuthFrame({
           {children}
         </form>
       </div>
-      {server ? (
+      {server && !hideDesktopServerAction ? (
         <div className="flex justify-center pb-6">
           <Button type="button" variant="text" size="sm" onClick={() => void server.change()}>
             <Trans>Change server</Trans>

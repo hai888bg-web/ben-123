@@ -4,9 +4,20 @@ import { Toaster } from "@rakazo/ui-web";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesktopUpdatesProvider } from "../../../components/DesktopUpdates";
 import { SidebarFooter, sidebarMarkCount } from "./sidebar-footer";
+
+const edition = vi.hoisted(() => ({ employee: false }));
+vi.mock("../../../lib/enterprise/edition", () => ({
+  get IS_ADMIN_EDITION() {
+    return !edition.employee;
+  },
+  get IS_EMPLOYEE_EDITION() {
+    return edition.employee;
+  },
+}));
 
 vi.mock("@lingui/react/macro", () => ({
   useLingui: () => ({
@@ -18,6 +29,7 @@ vi.mock("@lingui/react/macro", () => ({
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  edition.employee = false;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -38,31 +50,33 @@ async function render(
   const email = "account@rakazo.test";
   await act(async () =>
     root.render(
-      <DesktopUpdatesProvider>
-        <SidebarFooter
-          logos={logos}
-          name={name}
-          initials={name
-            .split(" ")
-            .map((part) => part[0])
-            .join("")
-            .slice(0, 2)
-            .toUpperCase()}
-          image={image}
-          email={email}
-          open
-          onOpenChange={() => {}}
-          onIntegrations={onIntegrations}
-          onSkills={vi.fn()}
-          onBoard={onBoard}
-          onArtifacts={() => {}}
-          onSettings={() => {}}
-          onLogOut={() => {}}
-          signingOut={false}
-          logOutError={null}
-        />
-        <Toaster />
-      </DesktopUpdatesProvider>,
+      <MemoryRouter>
+        <DesktopUpdatesProvider>
+          <SidebarFooter
+            logos={logos}
+            name={name}
+            initials={name
+              .split(" ")
+              .map((part) => part[0])
+              .join("")
+              .slice(0, 2)
+              .toUpperCase()}
+            image={image}
+            email={email}
+            open
+            onOpenChange={() => {}}
+            onIntegrations={onIntegrations}
+            onSkills={vi.fn()}
+            onBoard={onBoard}
+            onArtifacts={() => {}}
+            onSettings={() => {}}
+            onLogOut={() => {}}
+            signingOut={false}
+            logOutError={null}
+          />
+          <Toaster />
+        </DesktopUpdatesProvider>
+      </MemoryRouter>,
     ),
   );
 }
@@ -140,12 +154,12 @@ it("opens integrations and keeps the existing account actions and links", async 
   expect(onIntegrations).toHaveBeenCalledOnce();
   const menu = document.querySelector('[data-slot="popover-content"]')!;
   expect([...menu.querySelectorAll("button, a")].map((row) => row.textContent)).toEqual([
+    "Quản trị Nhân viên",
     "Settings",
     "Skills",
     "Artifacts",
     "Board",
     "Get the mobile app",
-    "Docs",
     "Log out",
   ]);
   expect(host.querySelector('[data-testid="user-menu-trigger"]')?.getAttribute("aria-label")).toBe(
@@ -268,26 +282,28 @@ async function renderOrganizations(
 ) {
   await act(async () =>
     root.render(
-      <DesktopUpdatesProvider>
-        <SidebarFooter
-          name="Demo User"
-          initials="DU"
-          email="account@rakazo.test"
-          open
-          onOpenChange={() => {}}
-          onIntegrations={() => {}}
-          onSkills={() => {}}
-          onArtifacts={() => {}}
-          onSettings={() => {}}
-          onLogOut={() => {}}
-          signingOut={false}
-          logOutError={null}
-          organizations={organizations}
-          activeOrganizationId="org-personal"
-          onSwitchOrganization={onSwitchOrganization}
-          onCreateOrganization={onCreateOrganization}
-        />
-      </DesktopUpdatesProvider>,
+      <MemoryRouter>
+        <DesktopUpdatesProvider>
+          <SidebarFooter
+            name="Demo User"
+            initials="DU"
+            email="account@rakazo.test"
+            open
+            onOpenChange={() => {}}
+            onIntegrations={() => {}}
+            onSkills={() => {}}
+            onArtifacts={() => {}}
+            onSettings={() => {}}
+            onLogOut={() => {}}
+            signingOut={false}
+            logOutError={null}
+            organizations={organizations}
+            activeOrganizationId="org-personal"
+            onSwitchOrganization={onSwitchOrganization}
+            onCreateOrganization={onCreateOrganization}
+          />
+        </DesktopUpdatesProvider>
+      </MemoryRouter>,
     ),
   );
   return [...document.querySelector('[data-slot="popover-content"]')!.querySelectorAll("button")];

@@ -17,7 +17,11 @@ import {
   resolveBot,
 } from "../tools/fleet-tools.js";
 import { resolveUpdateBotAvatar } from "./bot-avatar.js";
-import { prepareOwnBotSettings } from "./own-bot-settings.js";
+import {
+  ENTERPRISE_RESTRICTION_REFUSAL,
+  prepareOwnBotSettings,
+  resolveEnterpriseRunRestriction,
+} from "./own-bot-settings.js";
 import type { ChildBotSettings, UpdateBotPatch } from "./update-bot-patch.js";
 import {
   argumentGiven,
@@ -55,12 +59,21 @@ function ownOnlyFieldRefusal(args: Record<string, unknown>): { error: string } |
  */
 export async function prepareChildBotUpdate(
   deps: FleetPrepareDeps & { listVoices: () => Promise<VoiceInfo[] | null> },
-  run: FleetRun,
+  run: FleetRun & { enterpriseRestricted?: boolean },
   args: Record<string, unknown>,
   secrets: readonly string[],
 ): Promise<
   { ok: true; canonical: Record<string, unknown>; summary: FleetCardSummary } | { error: string }
 > {
+  const restriction = await resolveEnterpriseRunRestriction(deps.prisma, {
+    userId: run.userId,
+    spaceId: run.spaceId,
+    botId: run.botId,
+    explicitRestricted: run.enterpriseRestricted,
+  });
+  if (restriction.restricted) {
+    return { error: ENTERPRISE_RESTRICTION_REFUSAL };
+  }
   const ownOnly = ownOnlyFieldRefusal(args);
   if (ownOnly) return ownOnly;
   const computer = argumentGiven(args.computer)
@@ -213,9 +226,18 @@ export async function updateChildBot(
       events: Pick<ThreadEvents, "append" | "notify" | "draftRecordingsOfLease">;
       runSecrets: readonly string[];
     },
-  run: FleetRun,
+  run: FleetRun & { enterpriseRestricted?: boolean },
   args: Record<string, unknown>,
 ): Promise<{ ok: true } | { error: string }> {
+  const restriction = await resolveEnterpriseRunRestriction(deps.prisma, {
+    userId: run.userId,
+    spaceId: run.spaceId,
+    botId: run.botId,
+    explicitRestricted: run.enterpriseRestricted,
+  });
+  if (restriction.restricted) {
+    return { error: ENTERPRISE_RESTRICTION_REFUSAL };
+  }
   const ownOnly = ownOnlyFieldRefusal(args);
   if (ownOnly) return ownOnly;
   const profile = {

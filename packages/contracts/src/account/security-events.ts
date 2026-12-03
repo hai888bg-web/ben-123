@@ -36,6 +36,10 @@ export const SECURITY_EVENT_TYPES = [
   "organization.invitation.sent",
   "egress.refused",
   "rate_limit.hit",
+  "enterprise.license.auto_expired",
+  "enterprise.license.activated",
+  "enterprise.license.suspended",
+  "enterprise.license.revoked",
 ] as const;
 
 export const SecurityEventTypeSchema = z.enum(SECURITY_EVENT_TYPES);

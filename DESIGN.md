@@ -30,9 +30,9 @@ control-sizes: [xs, sm, default, lg, xl]
 radius: [sm, md, lg, xl, 2xl] # all derived from --radius
 ---
 
-# Rakazo design
+# HT-Group design
 
-How Rakazo looks and why. Read this before writing or changing UI on any surface. The rules
+How HT-Group looks and why. Read this before writing or changing UI on any surface. The rules
 here sit alongside the engineering rules in [AGENTS.md](AGENTS.md) and the review pass in
 [ux-declutter](.agents/skills/ux-declutter/SKILL.md). If this file and code disagree, the code
 is the source of truth for values and this file should be fixed.

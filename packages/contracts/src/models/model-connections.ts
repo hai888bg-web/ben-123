@@ -418,7 +418,7 @@ export type OrganizationModelConnectInput = z.input<typeof OrganizationModelConn
 export function organizationModelProviders<T extends { id: string; baseUrl?: string }>(
   providers: readonly T[],
 ): T[] {
-  return providers.filter((provider) => !provider.baseUrl);
+  return providers.filter((provider) => provider.baseUrl === undefined);
 }
 
 export const ModelOAuthSignInModeSchema = z.enum(["device-code", "auth-url"]);
@@ -453,6 +453,8 @@ export const CompatibleEndpointPresetSchema = z.object({
   publicModels: z.boolean().optional(),
   /** The protocol a new connection to this service starts on. */
   apiProtocol: ModelApiProtocolSchema.optional(),
+  /** Keep the prefilled URL editable in the connection form (e.g. a local or LAN gateway). */
+  editableBaseUrl: z.boolean().optional(),
 });
 export type CompatibleEndpointPreset = z.infer<typeof CompatibleEndpointPresetSchema>;
 

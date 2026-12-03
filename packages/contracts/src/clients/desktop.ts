@@ -107,7 +107,53 @@ export interface RakazoDesktopPageAppInstall extends RakazoDesktopPageApp {
   icon: { size: number; png: string }[];
 }
 
+export type DesktopAiGatewayOAuthProvider = "antigravity" | "codex" | "claude" | "geminicli";
+
+export interface DesktopAiGatewayAccount {
+  id: string;
+  fileName: string;
+  provider: string;
+  email: string | null;
+  disabled: boolean;
+  updatedAt: string;
+}
+
+export interface DesktopAiGatewayStatus {
+  available: boolean;
+  running: boolean;
+  baseUrl: string;
+  apiKey: string | null;
+  port: number;
+  enginePort: number;
+  binaryFound: boolean;
+  error: string | null;
+  accounts: DesktopAiGatewayAccount[];
+}
+
+export interface DesktopAiGatewayLoginState {
+  sessionId: string;
+  provider: DesktopAiGatewayOAuthProvider;
+  status: "starting" | "waiting_callback" | "needs_input" | "ok" | "error" | "canceled";
+  authUrl: string | null;
+  inputPrompt: string | null;
+  output: string;
+  error: string | null;
+}
+
 export interface RakazoDesktop {
+  /** Embedded Tổng đài AI gateway running locally for this desktop app. */
+  aiGateway?: {
+    status: () => Promise<DesktopAiGatewayStatus>;
+    restart: () => Promise<DesktopAiGatewayStatus>;
+    startLogin: (
+      provider: DesktopAiGatewayOAuthProvider,
+    ) => Promise<DesktopAiGatewayLoginState | null>;
+    loginStatus: (sessionId: string) => Promise<DesktopAiGatewayLoginState | null>;
+    sendLoginInput: (sessionId: string, text: string) => Promise<DesktopAiGatewayLoginState | null>;
+    cancelLogin: (sessionId: string) => Promise<void>;
+    removeAccount: (fileName: string) => Promise<DesktopAiGatewayStatus>;
+    toggleAccount: (fileName: string, disabled: boolean) => Promise<DesktopAiGatewayStatus>;
+  };
   /** Optional for older desktop releases. Returns false when the native write is refused. */
   clipboard?: {
     writeText: (text: string) => Promise<boolean>;
@@ -168,7 +214,7 @@ export interface RakazoDesktop {
   };
   /** Absent on older desktop releases. */
   server?: {
-    /** Opens the desktop setup window to pick another Rakazo server. */
+    /** Opens the desktop setup window to pick another HT-Group server. */
     change: () => Promise<void>;
   };
   /** Absent on older desktop releases, which have no Settings… menu item. */
@@ -228,7 +274,7 @@ export interface RakazoDesktop {
 }
 
 /**
- * How the desktop app was pointed at a Rakazo server during first-run setup.
+ * How the desktop app was pointed at a HT-Group server during first-run setup.
  * `new` is the Docker Compose stack this app installs and runs on the same computer.
  */
 export type DesktopInstanceMode = "new" | "existing";
@@ -242,7 +288,7 @@ export interface DesktopSetup {
 
 export interface DesktopSetupState {
   defaultLocalUrl: string;
-  /** Hosted Rakazo origin, saved as an `existing` server when chosen. */
+  /** Hosted HT-Group origin, saved as an `existing` server when chosen. */
   cloudUrl: string;
   saved: DesktopSetup | null;
   /** Present when a saved or newly selected server could not be reopened. */

@@ -34,9 +34,9 @@ their notes. In **Settings → Memory**, choose **Connect memory provider**:
 - **Supermemory**: its cloud service, or your own instance. Bots can forget a memory by id, but
   only one they can recall: their own, or the Space's shared memory with the Shared scope.
 - **Serenity**: choose **Recall and write**, or **Recall only** to keep it read-only.
-- **Honcho**: saves and recalls facts using Rakazo’s own peers. Optionally, enter a workspace
+- **Honcho**: saves and recalls facts using HT-Group’s own peers. Optionally, enter a workspace
   and **User peer** to also recall what Honcho already knows about you. That existing peer stays
-  read-only; Rakazo writes new facts to its own peers in the same workspace.
+  read-only; HT-Group writes new facts to its own peers in the same workspace.
 - **Hindsight**: its cloud service, or your own server. Each bot keeps its own memory; with the
   Shared scope, bots also share one memory for the Space, including learned direct-chat turns.
   Bots learn from their conversations (their
@@ -61,12 +61,12 @@ their notes. In **Settings → Memory**, choose **Connect memory provider**:
   `rakazo-` are reserved for Space isolation and cannot be imported. Bots can also ask
   their own bot memory to answer a question by combining what it knows; reflection does not query
   the Space's shared bank. Shared facts remain available through recall. Summaries of long chats stay in
-  Rakazo: Hindsight learns from the conversation itself, not from summaries of it.
-- **Mnemoverse**: its cloud service only; enter an API key. Rakazo saves explicit facts in a
+  HT-Group: Hindsight learns from the conversation itself, not from summaries of it.
+- **Mnemoverse**: its cloud service only; enter an API key. HT-Group saves explicit facts in a
   domain per bot. With the Shared scope a fact is saved to one domain for the Space instead, which
   bots recall together with their own; Isolated bots never see it. Bots can forget a memory by id,
   but only one in a domain they can recall from, not the rest of your Mnemoverse account. A fact over 10,000 characters is not saved.
-  Summaries of long chats stay in Rakazo.
+  Summaries of long chats stay in HT-Group.
 
 To change a connected provider's settings, choose **Edit**. You only need to enter the key again
 when you change where it connects or what it can read.

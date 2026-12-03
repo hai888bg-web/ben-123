@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import type { VoiceProvider } from "@rakazo/adapter-kit";
 import { VoiceCatalogEntrySchema } from "@rakazo/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Ai33VoiceProvider } from "../providers/voice/ai33/ai33-voice.js";
 import { CartesiaVoiceProvider } from "../providers/voice/cartesia/cartesia-voice.js";
 import { ElevenLabsVoiceProvider } from "../providers/voice/elevenlabs/elevenlabs-voice.js";
 import { FishAudioVoiceProvider } from "../providers/voice/fish-audio/fish-audio-voice.js";
@@ -77,6 +78,8 @@ const transcript = () => Response.json({ text: TRANSCRIPT });
 /** What a real server checks before answering; a request without it gets the server's refusal. */
 interface Route {
   answer: () => Response;
+  /** Skip provider auth headers check for pre-signed or public CDN download URLs. */
+  public?: boolean;
   /** Query parameters the endpoint requires. */
   query?: string[];
   /** Fields a JSON body must carry. */
@@ -118,6 +121,36 @@ const fakeSay: SayRunner = async (args) => {
 const fixtures: Record<VoiceProviderId, VoiceConformanceFixture> = {
   macos: { provider: () => new MacOsVoiceProvider(fakeSay, {}), apiKey: "macos" },
   scripted: { provider: () => new ScriptedVoiceProvider(), apiKey: TEST_KEY },
+  ai33: {
+    provider: () => new Ai33VoiceProvider(),
+    apiKey: TEST_KEY,
+    auth: { "xi-api-key": TEST_KEY },
+    routes: {
+      "GET https://api.ai33.pro/v1/credits": () => Response.json({ success: true, credits: 100 }),
+      "GET https://api.ai33.pro/v3/voices": {
+        answer: () =>
+          Response.json({
+            success: true,
+            data: [{ voice_id: "vbee_voice_1", name: "Ngoc Huyen" }],
+            pagination: { page: 1, page_size: 50, total: 1, has_more: false },
+          }),
+        query: ["provider", "page", "page_size"],
+      },
+      "POST https://api.ai33.pro/v3/text-to-speech": {
+        answer: () => Response.json({ success: true, task_id: "task-1" }),
+        form: ["text", "voice_id", "speed", "with_transcript"],
+      },
+      "GET https://api.ai33.pro/v1/task/task-1": () =>
+        Response.json({
+          id: "task-1",
+          status: "done",
+          metadata: {
+            audio_url: "https://cdn.ai33.pro/v3/tts/task-1.mp3",
+          },
+        }),
+      "GET https://cdn.ai33.pro/v3/tts/task-1.mp3": { answer: audio, public: true },
+    },
+  },
   elevenlabs: {
     provider: () => new ElevenLabsVoiceProvider(),
     apiKey: TEST_KEY,
@@ -250,8 +283,10 @@ async function refusal(
   route: Route,
   auth: Record<string, string>,
 ): Promise<Response | undefined> {
-  for (const [name, value] of Object.entries(auth)) {
-    if (request.headers.get(name) !== value) return refuse(401, "Invalid API key");
+  if (!route.public) {
+    for (const [name, value] of Object.entries(auth)) {
+      if (request.headers.get(name) !== value) return refuse(401, "Invalid API key");
+    }
   }
   const params = new URL(request.url).searchParams;
   const missingQuery = route.query?.find((name) => !params.get(name));

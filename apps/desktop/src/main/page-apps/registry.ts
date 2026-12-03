@@ -19,7 +19,7 @@ function installedApp(value: unknown): InstalledPageApp | null {
 type Recover = () => Promise<InstalledPageApp[]>;
 
 /**
- * The apps this Rakazo installed, as recorded in its own data, whether or not their bundles
+ * The apps this HT-Group installed, as recorded in its own data, whether or not their bundles
  * remain. A file that no longer parses is rebuilt from the bundles, never read as no apps, so
  * the next write cannot drop the others.
  */

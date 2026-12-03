@@ -9,7 +9,8 @@ export const dockerComputer: ComputerProviderDefinition = {
     nativeShell: false,
     runsOnUserMachine: false,
     screen: DEFAULT_COMPUTER_SCREEN,
-    serverHomeMount: "always",
+    // API on another host must transfer workspaces through the normal portable-file contract.
+    serverHomeMount: process.env.SANDBOX_DOCKER_REMOTE_HOME === "true" ? "never" : "always",
     serverOwnsStoredTeamHome: false,
     storedHomeIsBackup: true,
     offersHostComputer: true,

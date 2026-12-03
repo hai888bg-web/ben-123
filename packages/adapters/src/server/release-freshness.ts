@@ -38,7 +38,7 @@ export function createReleaseFreshness(
     const signal = deadlineSignal(TIMEOUT_MS);
     const read = async <T>(path: string): Promise<T> => {
       const response = await fetchImpl(`${API}${path}`, {
-        headers: { accept: "application/vnd.github+json", "user-agent": "Rakazo" },
+        headers: { accept: "application/vnd.github+json", "user-agent": "HT-Group" },
         signal,
       });
       if (!response.ok) throw new Error(`release lookup answered ${response.status}`);

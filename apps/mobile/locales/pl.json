@@ -1,11 +1,11 @@
 {
   "ios": {
-    "NSCameraUsageDescription": "Rakazo korzysta z aparatu, aby umożliwić dołączanie zdjęć do wiadomości do bota.",
-    "NSPhotoLibraryUsageDescription": "Rakazo korzysta z biblioteki zdjęć, aby umożliwić dołączanie obrazów do wiadomości do bota.",
-    "NSPhotoLibraryAddUsageDescription": "Rakazo zapisuje zdjęcia i filmy pobrane z Artefaktów w bibliotece zdjęć.",
-    "NSLocalNetworkUsageDescription": "Rakazo łączy się z własnym serwerem Rakazo w Twojej sieci lokalnej.",
-    "NSMicrophoneUsageDescription": "Rakazo korzysta z mikrofonu podczas rozmów głosowych z botami.",
-    "NSSpeechRecognitionUsageDescription": "Rakazo zamienia Twoją mowę na wiadomości podczas rozmów głosowych.",
-    "NSFaceIDUsageDescription": "Zezwól Rakazo na korzystanie z Face ID."
+    "NSCameraUsageDescription": "HT-Group korzysta z aparatu, aby umożliwić dołączanie zdjęć do wiadomości do bota.",
+    "NSPhotoLibraryUsageDescription": "HT-Group korzysta z biblioteki zdjęć, aby umożliwić dołączanie obrazów do wiadomości do bota.",
+    "NSPhotoLibraryAddUsageDescription": "HT-Group zapisuje zdjęcia i filmy pobrane z Artefaktów w bibliotece zdjęć.",
+    "NSLocalNetworkUsageDescription": "HT-Group łączy się z własnym serwerem HT-Group w Twojej sieci lokalnej.",
+    "NSMicrophoneUsageDescription": "HT-Group korzysta z mikrofonu podczas rozmów głosowych z botami.",
+    "NSSpeechRecognitionUsageDescription": "HT-Group zamienia Twoją mowę na wiadomości podczas rozmów głosowych.",
+    "NSFaceIDUsageDescription": "Zezwól HT-Group na korzystanie z Face ID."
   }
 }

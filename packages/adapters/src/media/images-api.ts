@@ -23,6 +23,8 @@ const MODEL_ID_PATTERN = /^[\w.:/@+-]{1,200}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 60_000;
 const imagesResponse = z.object({
+  id: z.union([z.string(), z.number()]).optional(),
+  request_id: z.string().optional(),
   data: z
     .array(
       z.union([z.object({ b64_json: z.string().min(1) }), z.object({ url: z.string().min(1) })]),
@@ -38,6 +40,28 @@ const imagesResponse = z.object({
     .catch(undefined),
 });
 export type ImagesApiUsage = NonNullable<z.infer<typeof imagesResponse>["usage"]>;
+
+export function aspectRatioToImageSize(aspectRatio: string | undefined): string | undefined {
+  const normalized = aspectRatio?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (/^\d{3,4}x\d{3,4}$/.test(normalized)) return normalized;
+  if (normalized === "1:1" || normalized === "square") return "1024x1024";
+  if (
+    normalized === "16:9" ||
+    normalized === "3:2" ||
+    normalized === "4:3" ||
+    normalized === "landscape"
+  )
+    return "1536x1024";
+  if (
+    normalized === "9:16" ||
+    normalized === "2:3" ||
+    normalized === "3:4" ||
+    normalized === "portrait"
+  )
+    return "1024x1536";
+  return undefined;
+}
 
 /** The base URL without a trailing slash, refusing credentials, queries and fragments. */
 export function mediaBaseUrl(raw: string): string {
@@ -76,7 +100,8 @@ export function mediaHttpError(status: number): MediaGenerationError {
 export async function requestImagesApiImage(
   options: {
     endpoint: string;
-    apiKey: string;
+    apiKey?: string;
+    headers?: Record<string, string>;
     model: string;
     prompt: string;
     /** Extra request fields the provider's own API takes, such as its routing preferences. */
@@ -93,11 +118,14 @@ export async function requestImagesApiImage(
   context.signal.throwIfAborted();
   const signal = deadlineSignal(IMAGE_DEADLINE_MS, context.signal);
   let body: unknown;
+  let headerRequestId: string | undefined;
   try {
+    const trimmedKey = options.apiKey?.trim();
     const response = await (options.fetch ?? fetch)(options.endpoint, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${options.apiKey}`,
+        ...options.headers,
+        ...(trimmedKey ? { Authorization: `Bearer ${trimmedKey}` } : {}),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -114,6 +142,7 @@ export async function requestImagesApiImage(
       void bestEffort("cancel media response", response.body?.cancel());
       throw mediaHttpError(response.status);
     }
+    headerRequestId = response.headers.get("x-request-id")?.trim() || undefined;
     body = JSON.parse(
       new TextDecoder().decode(await readBodyCapped(response, MAX_RESPONSE_BYTES, signal)),
     );
@@ -129,7 +158,7 @@ export async function requestImagesApiImage(
   const item = result.data.data[0]!;
   const bytes =
     "b64_json" in item
-      ? decodeImage(item.b64_json)
+      ? decodeBase64Image(item.b64_json)
       : await download(item.url, options, context, signal);
   // The format is read from the bytes: servers differ in what they return and how they label it.
   const mimeType = detectImageMimeType(bytes);
@@ -137,10 +166,15 @@ export async function requestImagesApiImage(
     throw new MediaGenerationError("provider_failure");
   const usage = result.data.usage;
   const costMicros = usage && options.costMicros?.(usage);
+  const rawRequestId =
+    result.data.request_id?.trim() ||
+    (result.data.id !== undefined ? String(result.data.id).trim() : "") ||
+    headerRequestId;
   const output = {
     bytes,
     mimeType,
     ...(costMicros === undefined ? {} : { costMicros }),
+    ...(rawRequestId ? { requestId: rawRequestId } : {}),
   } as GeneratedMedia;
   validateGeneratedMedia(output, "image");
   return output;
@@ -172,7 +206,7 @@ async function download(
   }
 }
 
-function decodeImage(raw: string): Uint8Array {
+export function decodeBase64Image(raw: string): Uint8Array {
   // Some servers wrap base64 lines.
   const encoded = raw.replace(/\s/g, "");
   if (encoded.length > ATTACHMENT_MAX_BASE64_LENGTH) throw new MediaGenerationError("output_limit");

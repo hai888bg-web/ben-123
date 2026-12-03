@@ -2,6 +2,7 @@ import * as z from "zod";
 import { BotSectionSchema, ListedBotSchema } from "../bots/bot.js";
 import { BotAvatarSetSchema } from "../bots/bot-avatar.js";
 import { NavLinkSchema } from "../clients/nav-links.js";
+import { EnterpriseRoleSchema, LicenseStatusSchema } from "../enterprise/enterprise.js";
 import { Id } from "../ids.js";
 import { LabFeatureSchema } from "../labs.js";
 import { RoutineSchema } from "../routines/routine.js";
@@ -67,6 +68,17 @@ export const MeSchema = z.object({
   needsSignupSurvey: z.boolean().optional(),
   /** The wallet bots can spend from, when this deployment offers one. Absent from older servers. */
   paymentWalletProvider: z.object({ id: z.string(), name: z.string() }).nullable().optional(),
+  /** Enterprise workspace role for the active organization, when enterprise licensing applies. */
+  systemRole: EnterpriseRoleSchema.optional(),
+  /** Enterprise license summary for the active organization, or null when unissued. */
+  license: z
+    .object({
+      status: LicenseStatusSchema,
+      expiresAt: z.iso.datetime({ offset: true }).nullable(),
+      valid: z.boolean(),
+    })
+    .nullable()
+    .optional(),
 });
 export type Me = z.infer<typeof MeSchema>;
 

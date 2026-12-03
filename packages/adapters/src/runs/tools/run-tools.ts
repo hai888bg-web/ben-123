@@ -14,6 +14,7 @@ import { IMAGE_RETURNING_COMPUTER_TOOLS } from "../../models/model-vision.js";
 import { MODEL_CANNOT_SEE_MESSAGE } from "../../models/model-vision.prompt.js";
 import { personalCalendarTools } from "../../personal-calendar/personal-calendar.tool-definition.js";
 import { calendarTool } from "../../personal-calendar/run-calendar-tool.js";
+import { employeeWorkflowAccountAllowed } from "../../routines/employee-workflow-gate.js";
 import { strategicInitiativeToolAllowed } from "../../routines/strategic-initiative.js";
 import type { RunContext } from "../assembly/run-context.js";
 import { markReadOutsideContent } from "../assembly/run-context.js";
@@ -30,6 +31,7 @@ import {
   SUBAGENT_HIDDEN_TOOLS,
 } from "./run-tool-selection.js";
 import { computerTools, pageBrowserTool } from "./run-tools-computer.js";
+import { duyChannelConsoleHandler, PRIVATE_DUY_CHANNELS_TOOL } from "./run-tools-duy-channels.js";
 import { emailTools } from "./run-tools-email.js";
 import { feedbackTools } from "./run-tools-feedback.js";
 import { fileTools } from "./run-tools-files.js";
@@ -37,8 +39,20 @@ import { fleetTools } from "./run-tools-fleet.js";
 import { cloudAgentTool, connectorTool, integrationTools } from "./run-tools-integrations.js";
 import { memoryTools } from "./run-tools-memory.js";
 import { messagingTools } from "./run-tools-messaging.js";
+import {
+  narrationVoiceHandler,
+  PRIVATE_NARRATION_VOICE_TOOL,
+} from "./run-tools-narration-voice.js";
 import { pageTools } from "./run-tools-pages.js";
 import { preferenceTools } from "./run-tools-preferences.js";
+import { PRIVATE_EDITOR_TOOL, privateEditor } from "./run-tools-private-editor.js";
+import {
+  PRIVATE_HTG_STATUS_TOOL,
+  PRIVATE_HTG_SUBMIT_TOOL,
+  privateHtgStatus,
+  privateHtgSubmit,
+} from "./run-tools-private-htg.js";
+import { PRIVATE_TRANG_TOOL, privateTrang } from "./run-tools-private-trang.js";
 import { purchaseTools } from "./run-tools-purchases.js";
 import { secretTools } from "./run-tools-secrets.js";
 import { taskTools } from "./run-tools-tasks.js";
@@ -58,6 +72,12 @@ const ownComputerResult = (tool: string) =>
   USER_COMPUTER_TOOLS.has(tool) || tool === "user_computer_list";
 
 const TOOL_HANDLERS = new Map<string, ToolHandler>([
+  [PRIVATE_DUY_CHANNELS_TOOL, duyChannelConsoleHandler],
+  [PRIVATE_NARRATION_VOICE_TOOL, narrationVoiceHandler],
+  [PRIVATE_EDITOR_TOOL, privateEditor],
+  [PRIVATE_TRANG_TOOL, privateTrang],
+  [PRIVATE_HTG_STATUS_TOOL, privateHtgStatus],
+  [PRIVATE_HTG_SUBMIT_TOOL, privateHtgSubmit],
   ...Object.entries(computerTools),
   ...Object.entries(fileTools),
   ...Object.entries(pageTools),
@@ -236,6 +256,11 @@ async function dispatchTool(
       ctx.state.resultOrigins.set(executionId, new Set());
     return logRefusal(refused, target);
   };
+  if (!(await employeeWorkflowAccountAllowed(ctx.deps.prisma, ctx.run))) {
+    return refuse(
+      refusal("enterprise_workflow_license_locked", "Tài khoản nhân viên đã bị khóa hoặc hết hạn."),
+    );
+  }
   if (!strategicInitiativeToolAllowed(name, ctx.run)) {
     return refuse(
       refusal(

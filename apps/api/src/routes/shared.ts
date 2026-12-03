@@ -22,9 +22,10 @@ import {
   resolveBotAvatarSet,
   resolveLabs,
 } from "@rakazo/contracts";
-import { chatPreferencesSelect } from "@rakazo/db";
+import { chatPreferencesSelect, runAsSystem } from "@rakazo/db";
 import { isAdmin } from "../auth/admins.js";
 import { effectiveSandboxProvider } from "../computers/computer-provider-config.js";
+import { normalizeEnterpriseRole, normalizeLicenseStatus } from "../enterprise/license-gate.js";
 import type { RouterDeps } from "../router.js";
 
 export { createAdapterContext as computerContext } from "@rakazo/adapter-kit";
@@ -33,6 +34,89 @@ function hostCredentials(active: boolean, provider: string) {
   return active
     ? { hostCredentialProvider: provider, hostCredentialSource: hostCredentialSource(provider) }
     : { hostCredentialProvider: null, hostCredentialSource: null };
+}
+
+async function meEnterpriseSummary(
+  deps: RouterDeps,
+  actor: Actor,
+  admin: boolean,
+): Promise<Pick<Me, "systemRole" | "license">> {
+  if (typeof deps.prisma?.employeeLicense?.findFirst !== "function") {
+    return admin ? { systemRole: "super_admin", license: null } : {};
+  }
+  const now = new Date();
+  const space =
+    typeof deps.prisma.space?.findUnique === "function"
+      ? await runAsSystem("read space organization for meDto", () =>
+          deps.prisma.space.findUnique({
+            where: { id: actor.spaceId },
+            select: { organizationId: true },
+          }),
+        )
+      : null;
+  let license = await runAsSystem("read employee license for meDto", () =>
+    deps.prisma.employeeLicense.findFirst({
+      where: {
+        userId: actor.userId,
+        ...(space?.organizationId ? { organizationId: space.organizationId } : {}),
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { systemRole: true, status: true, startsAt: true, expiresAt: true },
+    }),
+  );
+  if (!license && space?.organizationId) {
+    const org =
+      typeof deps.prisma.organization?.findUnique === "function"
+        ? await runAsSystem("check personal signup org for meDto", () =>
+            deps.prisma.organization.findUnique({
+              where: { id: space.organizationId },
+              select: { slug: true },
+            }),
+          )
+        : null;
+    if (org?.slug?.startsWith("user-")) {
+      const [anyLic, anyDept] = await runAsSystem("check personal org enterprise state", () =>
+        Promise.all([
+          deps.prisma.employeeLicense.findFirst({
+            where: { organizationId: space.organizationId },
+            select: { id: true },
+          }),
+          typeof deps.prisma.department?.findFirst === "function"
+            ? deps.prisma.department.findFirst({
+                where: { organizationId: space.organizationId },
+                select: { id: true },
+              })
+            : Promise.resolve(null),
+        ]),
+      );
+      if (!anyLic && !anyDept) {
+        license = await runAsSystem("read fallback enterprise license for meDto", () =>
+          deps.prisma.employeeLicense.findFirst({
+            where: { userId: actor.userId, organizationId: { not: space.organizationId } },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            select: { systemRole: true, status: true, startsAt: true, expiresAt: true },
+          }),
+        );
+      }
+    }
+  }
+  if (!license) {
+    return { systemRole: "super_admin", license: null };
+  }
+  const status =
+    license.status === "ACTIVE" && license.expiresAt && license.expiresAt.getTime() <= now.getTime()
+      ? "expired"
+      : normalizeLicenseStatus(license.status);
+  const valid =
+    status === "active" && (!license.startsAt || license.startsAt.getTime() <= now.getTime());
+  return {
+    systemRole: admin ? "super_admin" : normalizeEnterpriseRole(license.systemRole),
+    license: {
+      status,
+      expiresAt: license.expiresAt ? license.expiresAt.toISOString() : null,
+      valid,
+    },
+  };
 }
 
 export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
@@ -55,6 +139,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
     isAdmin(deps, actor.userId),
     deps.meetings?.visible(actor),
   ]);
+  const enterprise = await meEnterpriseSummary(deps, actor, admin);
   // Where the deployment runs computers once an admin's choice in Settings applies.
   const sandboxProvider = effectiveSandboxProvider(setup.settings, deps.env.sandboxProvider);
   const deploymentLabs = deps.env.deploymentLabs ?? [];
@@ -110,6 +195,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
     paymentWalletProvider: deps.paymentWallet
       ? { id: deps.paymentWallet.describe().id, name: deps.paymentWallet.displayName }
       : null,
+    ...enterprise,
   };
 }
 

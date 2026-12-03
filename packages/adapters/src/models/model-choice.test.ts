@@ -99,7 +99,7 @@ describe("hyphenated versions in ids", () => {
     "llama-3-1-8b",
     "llama-3-8b",
     "ministral-3-8b",
-  ].map((id) => choice("openai-compatible", "OpenAI-compatible", id, id));
+  ].map((id) => choice("openai-compatible", "OpenAI-HT-Group", id, id));
   const matchedId = (query: string) => matchModelChoice(ids, query).match?.id;
 
   it.each(["sonnet5.5", "Sonnet 5.5", "claude sonnet 5.5", "sonnet 5-5"])(

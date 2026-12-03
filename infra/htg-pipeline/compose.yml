@@ -1,0 +1,21 @@
+services:
+  htg-media-worker:
+    # Admin orchestrator only; analysis/render are dispatched to paired HT-GROUP Workers.
+    profiles: ["htg-media"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    user: "${HTG_HOST_UID:?Set server file owner UID}:${HTG_HOST_GID:?Set server file owner GID}"
+    environment:
+      HTG_PIPELINE_ROOT: /var/lib/htg
+      HTG_RUNTIME_DIR: /var/lib/htg/runtime
+      HTG_WORKER_PYTHON: /usr/local/bin/python
+      HTG_DUY_ROOT: /var/lib/duy
+      HTG_SKILL_MANIFEST: /var/lib/htg/versions/manifest-v3.json
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - "${HTG_PIPELINE_DATA_DIR:?Set absolute deployment directory}:/var/lib/htg"
+      - "${HTG_DUY_DATA_DIR:?Set absolute Duy backend directory}:/var/lib/duy"

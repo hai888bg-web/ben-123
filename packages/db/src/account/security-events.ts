@@ -41,13 +41,20 @@ const FAILURE_TYPES = new Set<SecurityEventType>([
   "egress.refused",
   "rate_limit.hit",
 ]);
-/** Deployment-wide signals with no account or organization to attribute them to. */
-const NOT_AUDITED = new Set<SecurityEventType>([...FAILURE_TYPES, "deployment.settings.changed"]);
+/** Deployment-wide signals or admin-audited actions with their own authoritative AuditEvent. */
+const NOT_AUDITED = new Set<SecurityEventType>([
+  ...FAILURE_TYPES,
+  "deployment.settings.changed",
+  "enterprise.license.activated",
+  "enterprise.license.suspended",
+  "enterprise.license.revoked",
+]);
 /** Done to an account by the directory or the operator (`metadata.by`), not by the account itself. */
 const DONE_TO_ACCOUNT = new Set<SecurityEventType>([
   "auth.account.delete_requested",
   "auth.account.deactivated",
   "auth.account.reactivated",
+  "enterprise.license.auto_expired",
 ]);
 const MAX_METADATA_KEYS = 16;
 const MAX_METADATA_STRING = 200;

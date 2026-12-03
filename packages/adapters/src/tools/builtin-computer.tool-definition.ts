@@ -22,10 +22,20 @@ export const computerTools: ConnectorTool[] = [
   {
     name: "generate_image",
     description:
-      "Generate one image from a prompt and attach it to chat. Uses the deployment media model and may incur charges. Do not retry failed submissions automatically.",
+      "Generate one image from a prompt and attach it to chat. Optional aspect_ratio and model override the default image model; returns artifactId and requestId when available. Do not retry failed submissions automatically.",
     inputSchema: {
       type: "object",
-      properties: { prompt: { type: "string", minLength: 1, maxLength: 4000 } },
+      properties: {
+        prompt: { type: "string", minLength: 1, maxLength: 4000 },
+        aspect_ratio: {
+          type: "string",
+          description: "Optional aspect ratio such as 1:1, 16:9, 9:16, 4:3, or 3:4.",
+        },
+        model: {
+          type: "string",
+          description: "Optional image model id on the provider.",
+        },
+      },
       required: ["prompt"],
     },
     readOnly: false,

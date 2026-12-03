@@ -37,7 +37,9 @@ export function healthRoutes(
       ok ? 200 : 503,
     );
   });
-  app.get("/health", (c) => c.json({ ok: true }));
+  // Public liveness probe: trả về trạng thái `healthy` cố định (không lộ chi tiết hạ tầng)
+  // để Docker healthcheck và Employee Client nhận biết nhanh khi máy chủ Local Admin bật/tắt.
+  app.get("/health", (c) => c.json({ ok: true, status: "healthy" }));
   app.get("/internal/health", (c) => {
     if (c.req.header("x-forwarded-for") || c.req.header("forwarded")) return c.notFound();
     // The peer check also covers a proxy that adds no forwarding header. An in-process request

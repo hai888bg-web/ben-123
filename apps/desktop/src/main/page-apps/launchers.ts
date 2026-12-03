@@ -81,7 +81,7 @@ function linuxLauncher(): PageAppLauncher {
   };
 }
 
-/** The shortcuts in Rakazo's Start Menu folder that start this app. */
+/** The shortcuts in HT-Group's Start Menu folder that start this app. */
 async function ownShortcuts(folder: string, appId: string): Promise<string[]> {
   if (!existsSync(folder)) return [];
   const argument = pageAppArgument(appId);
@@ -141,7 +141,7 @@ function ownShortcut(shortcut: string, argument: string): boolean {
   }
 }
 
-/** Removes the launcher of an app that uninstalls itself, wherever Rakazo put it. */
+/** Removes the launcher of an app that uninstalls itself, wherever HT-Group put it. */
 export async function removeOwnLauncher(appId: string, appData: string) {
   if (process.platform !== "win32") {
     await rm(path.join(applicationsDir(process.env), desktopFileName(appId)), { force: true });

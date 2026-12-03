@@ -37,7 +37,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The user signs in to Boat from Settings and shares `sandboxes` with Rakazo. */
+/** The user signs in to Boat from Settings and shares `sandboxes` with HT-Group. */
 async function signIn(sandboxes: string[]): Promise<ComputerGrant> {
   const back = boat.approve(
     computerSignInUrl(client, { userId: "user-1", redirectUri: app.redirectUri, key }),

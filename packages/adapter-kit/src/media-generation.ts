@@ -1,11 +1,17 @@
 import type { AdapterContext } from "./types.js";
 
-export type MediaGenerationInput = { prompt: string };
+export type MediaGenerationInput = {
+  prompt: string;
+  aspectRatio?: string;
+  model?: string;
+};
 export type GeneratedMedia = {
   bytes: Uint8Array;
   mimeType: "image/png" | "image/jpeg" | "image/webp" | "video/mp4";
   /** What the provider reported this generation cost, in micro-dollars, when it reports one. */
   costMicros?: number;
+  /** Provider request id returned with the generated media, when present. */
+  requestId?: string;
 };
 export type MediaVideoJob =
   | { id: string; status: "queued" | "running"; progress?: number }

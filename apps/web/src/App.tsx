@@ -48,6 +48,7 @@ import { completeSsoCallback, SSO_CALLBACK_PATH } from "./lib/auth/sso-flow";
 import { getLabs, subscribeLabs } from "./lib/bootstrap";
 import { syncWebLogoAvatarIdentity } from "./lib/bots/logo-avatar-activity";
 import { syncCallIdentity } from "./lib/calls/call-session";
+import { IS_ADMIN_EDITION, IS_EMPLOYEE_EDITION } from "./lib/enterprise/edition";
 import { analyticsSurface } from "./lib/platform/desktop";
 import { identifyMonitoringUser } from "./lib/platform/monitoring";
 import { markAfterPaint, markOnce } from "./lib/platform/performance";
@@ -112,6 +113,28 @@ const InvitePage = lazyComponent(() =>
 );
 const JoinOrganizationPage = lazyComponent(() =>
   import("./pages/auth/JoinOrganization").then((module) => module.JoinOrganizationPage),
+);
+const EmployeeGuardShell = lazyComponent(() =>
+  import("./pages/enterprise/employee/EmployeeGuardShell").then(
+    (module) => module.EmployeeGuardShell,
+  ),
+);
+const AdminLayout = lazyComponent(() =>
+  import("./pages/enterprise/admin/AdminLayout").then((module) => module.AdminLayout),
+);
+const AdminOverviewPage = lazyComponent(() =>
+  import("./pages/enterprise/admin/AdminOverviewPage").then((module) => module.AdminOverviewPage),
+);
+const AdminEmployeesPage = lazyComponent(() =>
+  import("./pages/enterprise/admin/AdminEmployeesPage").then((module) => module.AdminEmployeesPage),
+);
+const AdminEmployeeDetailPage = lazyComponent(() =>
+  import("./pages/enterprise/admin/AdminEmployeeDetailPage").then(
+    (module) => module.AdminEmployeeDetailPage,
+  ),
+);
+const AdminSkillsPage = lazyComponent(() =>
+  import("./pages/enterprise/admin/AdminSkillsPage").then((module) => module.AdminSkillsPage),
 );
 
 function SsoCallbackPage() {
@@ -224,6 +247,95 @@ function SessionApp() {
     markAfterPaint("rk:renderer:session-painted");
   }, [session.isPending]);
 
+  if (IS_EMPLOYEE_EDITION) {
+    if (showSessionUnavailable(gate, nextHolding)) {
+      return <SessionUnavailable refetch={session.refetch} />;
+    }
+    if (gate === "loading" && !nextHoldingAnonymous) {
+      return <PageLoading data-rakazo-app-state="session-pending" />;
+    }
+    const employeeUser = session.data?.user;
+    return (
+      <QueryUserProvider value={employeeUser?.id ?? null}>
+        <AiDataConsentPrompt key={employeeUser?.id ?? "anonymous"} />
+        <MarkdownLinkPrompt>
+          <div className="h-full" data-rakazo-app-state="ready" data-rakazo-edition="employee">
+            <Suspense fallback={<PageLoading />}>
+              <EmployeeGuardShell isAuthenticated={Boolean(employeeUser)}>
+                {/* Bản Employee: dùng giao diện Workspace gốc (ShellPage) và vẫn chặn /admin/*, /sign-up */}
+                <Routes>
+                  <Route
+                    path="/"
+                    element={<Navigate to={employeeUser ? "/app" : "/sign-in"} replace />}
+                  />
+                  {["/sign-in", "/sign-in/email"].map((path) => (
+                    <Route
+                      key={path}
+                      path={path}
+                      element={
+                        employeeUser ? (
+                          <Navigate to={next ?? "/app"} replace />
+                        ) : (
+                          <AuthPage key={path} mode="in" />
+                        )
+                      }
+                    />
+                  ))}
+                  <Route
+                    path="/forgot-password"
+                    element={
+                      employeeUser ? (
+                        <Navigate to="/app" replace />
+                      ) : (
+                        <AuthPage key="forgot" mode="forgot" />
+                      )
+                    }
+                  />
+                  <Route path="/reset-password" element={<PasswordResetPage />} />
+                  <Route
+                    element={
+                      employeeUser ? (
+                        <SubscriptionGate fallback={<PageLoading />}>
+                          <Outlet />
+                        </SubscriptionGate>
+                      ) : (
+                        <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
+                      )
+                    }
+                  >
+                    <Route element={<AppRailLayout boardEnabled={boardEnabled} />}>
+                      <Route path="/app" element={<ShellPage />} />
+                      <Route path="/app/g/:groupId" element={<ShellPage />} />
+                      <Route path="/app/:botId" element={<ShellPage />} />
+                      {boardEnabled ? (
+                        <Route element={<CallLayout />}>
+                          <Route path="/app/board" element={<BoardPage />} />
+                        </Route>
+                      ) : null}
+                    </Route>
+                    <Route element={<CallLayout />}>
+                      <Route path="/app/artifacts" element={<Navigate to="/app" replace />} />
+                      <Route
+                        path="/app/artifacts/:artifactId"
+                        element={<Navigate to="/app" replace />}
+                      />
+                      <Route path="/app/x/:linkId" element={<NavLinkPage />} />
+                    </Route>
+                  </Route>
+                  {/* Mọi route quản trị (/admin/*, /sign-up, ...) đều bị chặn và đưa về Workspace */}
+                  <Route
+                    path="*"
+                    element={<Navigate to={employeeUser ? "/app" : "/sign-in"} replace />}
+                  />
+                </Routes>
+              </EmployeeGuardShell>
+            </Suspense>
+          </div>
+        </MarkdownLinkPrompt>
+      </QueryUserProvider>
+    );
+  }
+
   if (showSessionUnavailable(gate, nextHolding)) {
     return <SessionUnavailable refetch={session.refetch} />;
   }
@@ -243,7 +355,13 @@ function SessionApp() {
                 path="/"
                 element={
                   <Navigate
-                    to={user ? "/app" : hasSignedInBefore() ? "/sign-in" : "/sign-up"}
+                    to={
+                      user
+                        ? "/app"
+                        : hasSignedInBefore()
+                          ? "/sign-in"
+                          : "/sign-up"
+                    }
                     replace
                   />
                 }
@@ -379,10 +497,28 @@ function SessionApp() {
                   )
                 }
               />
-              <Route
-                path="/admin"
-                element={user ? <AdminPage /> : <Navigate to="/sign-in?next=/admin" replace />}
-              />
+              {IS_ADMIN_EDITION ? (
+                <Route
+                  path="/admin"
+                  element={
+                    user ? (
+                      <AdminLayout />
+                    ) : (
+                      <Navigate to={`/sign-in?next=${encodeURIComponent(pathname)}`} replace />
+                    )
+                  }
+                >
+                  <Route index element={<AdminOverviewPage />} />
+                  <Route path="employees" element={<AdminEmployeesPage />} />
+                  <Route path="employees/:userId" element={<AdminEmployeeDetailPage />} />
+                  <Route path="skills" element={<AdminSkillsPage />} />
+                </Route>
+              ) : (
+                <Route
+                  path="/admin"
+                  element={user ? <AdminPage /> : <Navigate to="/sign-in?next=/admin" replace />}
+                />
+              )}
               <Route
                 path="/admin/plugins"
                 element={

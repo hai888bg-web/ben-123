@@ -17,11 +17,13 @@ import {
 import type { ModelProviderDefinition } from "../models/model-provider-registry.js";
 import { modelProviderDefinition, modelProviders } from "../models/model-provider-registry.js";
 import { parseModelSecret } from "../models/model-secret.js";
+import type { LocalAiGatewayTransport } from "../network/local-ai-gateway-fetch.js";
+import { looksLikeImageModelId } from "../providers/media/openai-compatible/openai-compatible-media.js";
 import type { MediaKind } from "./media-models.js";
 
 /**
  * What made a generation, saved on its job: the run owner's own model connection, which costs
- * them nothing on Rakazo's side, or the deployment's hosted provider, which metering charges.
+ * them nothing on HT-Group's side, or the deployment's hosted provider, which metering charges.
  */
 export const mediaSourceSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -78,6 +80,7 @@ export interface MediaSourceDeps {
   secretStore: Pick<SecretStore, "load">;
   /** The deployment-wide provider, used when the owner has no connection that makes the media. */
   mediaGeneration?: MediaGenerationProvider;
+  localAiGateway?: LocalAiGatewayTransport;
 }
 
 type ConnectionMedia = NonNullable<ModelProviderDefinition["media"]>;
@@ -100,7 +103,7 @@ export async function mediaConnections(
   const connections = await prisma.userModelCredential.findMany({
     where: { userId, provider: { in: Object.keys(modelProviders).filter(connectionMedia) } },
     orderBy: newestModelCredentialOrder,
-    select: { id: true, provider: true, label: true },
+    select: { id: true, provider: true, label: true, secretId: true },
   });
   return connections.flatMap((connection) => {
     const media = connectionMedia(connection.provider);
@@ -108,6 +111,13 @@ export async function mediaConnections(
   });
 }
 export type MediaConnection = Awaited<ReturnType<typeof mediaConnections>>[number];
+
+export function pickCompatibleDefaultImageModel(
+  enabledModelIds: readonly string[] | undefined,
+): string | undefined {
+  const candidates = (enabledModelIds ?? []).map((id) => id.trim()).filter(Boolean);
+  return candidates.find((id) => looksLikeImageModelId(id));
+}
 
 /**
  * The connection and model a kind of media runs on: the member's choice while its connection
@@ -130,8 +140,8 @@ async function connectionProvider(
   deps: MediaSourceDeps,
   userId: string,
   connectionId: string,
-  models: { imageModel?: string; videoModel?: string },
-): Promise<MediaGenerationProvider | undefined> {
+  models: { imageModel?: string; videoModel?: string; explicitChoice?: boolean },
+): Promise<{ provider: MediaGenerationProvider; resolvedModel?: string } | undefined> {
   const connection = await deps.prisma.userModelCredential.findFirst({
     where: { id: connectionId, userId },
     select: { provider: true, secretId: true },
@@ -151,20 +161,48 @@ async function connectionProvider(
     getLogger().warn("media.connection_secret_unreadable", { "media.connection_id": connectionId });
     return undefined;
   }
-  return secret.kind === "api_key"
-    ? media.create({ apiKey: secret.key, zeroDataRetention: secret.zeroDataRetention, ...models })
-    : undefined;
+  if (secret.kind === "api_key") {
+    return {
+      provider: media.create({
+        apiKey: secret.key,
+        zeroDataRetention: secret.zeroDataRetention,
+        imageModel: models.imageModel,
+        videoModel: models.videoModel,
+      }),
+      resolvedModel: models.imageModel ?? models.videoModel,
+    };
+  }
+  if (secret.kind === "openai_compatible" && media.createCompatible) {
+    const imageModel = models.explicitChoice
+      ? models.imageModel
+      : pickCompatibleDefaultImageModel(secret.enabledModelIds);
+    return {
+      provider: media.createCompatible({
+        baseUrl: secret.baseUrl,
+        apiKey: secret.apiKey,
+        headers: secret.headers,
+        imageModel,
+        videoModel: models.videoModel,
+        localAiGateway: deps.localAiGateway,
+      }),
+      resolvedModel: imageModel ?? models.imageModel ?? models.videoModel,
+    };
+  }
+  return undefined;
 }
 
 /** The provider that made, or will keep checking, a video job saved with this source. */
-export function mediaVideoProviderForSource(
+export async function mediaVideoProviderForSource(
   deps: MediaSourceDeps,
   userId: string,
   source: MediaSourceRecord,
 ): Promise<MediaGenerationProvider | undefined> {
-  return source.kind === "hosted"
-    ? Promise.resolve(deps.mediaGeneration)
-    : connectionProvider(deps, userId, source.connectionId, { videoModel: source.model });
+  if (source.kind === "hosted") return deps.mediaGeneration;
+  const resolved = await connectionProvider(deps, userId, source.connectionId, {
+    videoModel: source.model,
+    explicitChoice: Boolean(source.model),
+  });
+  return resolved?.provider;
 }
 
 /**
@@ -193,22 +231,33 @@ export async function resolveRunMediaSources(
     const choice = mediaChoice(role, connections, chosen?.primary ?? null);
     if (!choice) return fallback && (() => Promise.resolve(fallback));
     const { connection, model } = choice;
-    let own: Promise<MediaGenerationProvider | undefined> | undefined;
+    const explicitChoice = Boolean(
+      chosen?.primary &&
+        connections.some((item) => item.id === chosen.primary?.credentialId && item.media[kind]),
+    );
+    let own:
+      | Promise<{ provider: MediaGenerationProvider; resolvedModel?: string } | undefined>
+      | undefined;
     return async () => {
       // A failed key lookup is not kept, so a later call in the same turn tries it again.
-      own ??= connectionProvider(
-        deps,
-        scope.userId,
-        connection.id,
-        role === "image" ? { imageModel: model } : { videoModel: model },
-      ).catch((error: unknown) => {
+      own ??= connectionProvider(deps, scope.userId, connection.id, {
+        ...(role === "image" ? { imageModel: model } : { videoModel: model }),
+        explicitChoice,
+      }).catch((error: unknown) => {
         own = undefined;
         throw error;
       });
-      const provider = await own;
+      const resolved = await own;
       // A connection removed or left unreadable since leaves the media to the deployment.
-      return provider
-        ? { record: { kind: "connection", connectionId: connection.id, model }, provider }
+      return resolved
+        ? {
+            record: {
+              kind: "connection",
+              connectionId: connection.id,
+              model: resolved.resolvedModel ?? model,
+            },
+            provider: resolved.provider,
+          }
         : fallback;
     };
   };

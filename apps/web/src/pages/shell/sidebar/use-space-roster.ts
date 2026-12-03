@@ -25,6 +25,7 @@ import {
   linkedBotRoute,
   linkedGroupRoute,
 } from "../../../lib/bootstrap-target";
+import { IS_EMPLOYEE_EDITION } from "../../../lib/enterprise/edition";
 import { markOnce } from "../../../lib/platform/performance";
 import type { ChatTarget } from "../../../lib/query/query";
 import {
@@ -93,8 +94,8 @@ export function useSpaceRoster({
   const savingBotOrderRef = useRef(false);
   const [botSections, setBotSections] = useState<BotSection[]>(seed?.botSections ?? []);
   const [spaces, setSpaces] = useState<Space[]>(seed?.spaces ?? []);
-  // Until the server says otherwise, an account with nothing in sight is treated as new.
-  const [firstBotDue, setFirstBotDue] = useState(true);
+  // Employee edition has no onboarding route; keep its empty workspace in the shell.
+  const [firstBotDue, setFirstBotDue] = useState(!IS_EMPLOYEE_EDITION);
   const [archivedBots, setArchivedBots] = useState<Bot[]>(seed?.archivedBots ?? []);
   const [archivedGroups, setArchivedGroups] = useState<Group[]>(seed?.archivedGroups ?? []);
   const [initialBotsLoaded, setInitialBotsLoaded] = useState(Boolean(seed));
@@ -190,12 +191,13 @@ export function useSpaceRoster({
       setBotSections((previous) => replaceEqualDeep(previous, sections));
       setGroups((previous) => replaceEqualDeep(previous, groupList));
       setSpaces((previous) => replaceEqualDeep(previous, navigation.spaces));
-      setFirstBotDue(navigation.firstBotDue !== false);
+      setFirstBotDue(!IS_EMPLOYEE_EDITION && navigation.firstBotDue !== false);
       setInitialBotsLoaded(true);
       botsRefreshApplied.current = request;
       const route = liveRoute();
       if (!route) return;
       if (
+        !IS_EMPLOYEE_EDITION &&
         includeArchived &&
         list.length === 0 &&
         archived?.length === 0 &&
@@ -213,6 +215,9 @@ export function useSpaceRoster({
       }
       // The chat a switch is opening is in the other space's roster, and moving the route cancels it.
       if (switchingSpace.current?.()) return;
+      // An empty employee workspace already sits on its valid chatless route.
+      // Replacing /app with itself can repeatedly trigger navigation and re-reads.
+      if (!route.botId && !route.groupId && list.length === 0 && groupList.length === 0) return;
       if (!routeChatListed(route, list, groupList)) {
         redirectKeepingOverlay(firstThreadRoute(list, groupList));
       }
@@ -450,7 +455,7 @@ export function useSpaceBootstrap({
           setArchivedGroups(bootstrap.archivedGroups);
           setGroups(groupList);
           setSpaces(bootstrap.spaces);
-          setFirstBotDue(bootstrap.firstBotDue !== false);
+          setFirstBotDue(!IS_EMPLOYEE_EDITION && bootstrap.firstBotDue !== false);
           setInitialBotsLoaded(true);
         }
         // A seeded shell already loads its chat live; this older copy must not replace it.
@@ -483,6 +488,7 @@ export function useSpaceBootstrap({
         // The shell moves only if the chat its route names is gone.
         if (routeChatListed(route, bootstrap.bots, groupList)) return;
         if (
+          !IS_EMPLOYEE_EDITION &&
           bootstrap.bots.length === 0 &&
           bootstrap.archivedBots.length === 0 &&
           groupList.length === 0 &&

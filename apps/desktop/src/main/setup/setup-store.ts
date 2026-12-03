@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { DesktopSetup } from "@rakazo/contracts";
@@ -136,4 +136,61 @@ export async function writeUiLocale(userDataDir: string, locale: string): Promis
 /** Removes saved setup so the next launch runs first-run again. */
 export async function clearSetup(userDataDir: string): Promise<void> {
   await rm(setupFilePath(userDataDir), { force: true });
+}
+
+/** Reuses the existing Rakazo data folder when the renamed app has no saved setup yet. */
+export function resolveExistingUserDataDir(
+  currentUserDataDir: string,
+  appDataDir: string,
+  hasFile: (file: string) => boolean = existsSync,
+): string | null {
+  if (hasFile(setupFilePath(currentUserDataDir))) return null;
+  const legacyDir = path.join(appDataDir, "Rakazo");
+  if (path.resolve(legacyDir) === path.resolve(currentUserDataDir)) return null;
+  return hasFile(setupFilePath(legacyDir)) ? legacyDir : null;
+}
+
+export function resolveAppUserDataPaths(
+  appDataDir: string,
+  defaultUserDataDir: string,
+  overrideUserDataDir?: string,
+): { userData: string; sessionData: string } | null {
+  if (overrideUserDataDir) {
+    return {
+      userData: overrideUserDataDir,
+      sessionData: path.join(overrideUserDataDir, "session"),
+    };
+  }
+  const legacy = resolveExistingUserDataDir(defaultUserDataDir, appDataDir);
+  return legacy ? { userData: legacy, sessionData: legacy } : null;
+}
+
+export function applyAppUserDataPaths(
+  paths: {
+    getPath: (name: "appData" | "userData") => string;
+    setPath: (name: "userData" | "sessionData", value: string) => void;
+  },
+  overrideUserDataDir?: string,
+): void {
+  const resolved = resolveAppUserDataPaths(
+    paths.getPath("appData"),
+    paths.getPath("userData"),
+    overrideUserDataDir,
+  );
+  if (!resolved) return;
+  paths.setPath("userData", resolved.userData);
+  paths.setPath("sessionData", resolved.sessionData);
+}
+
+export function applyConsolidatedUserDataPaths(
+  paths: Parameters<typeof applyAppUserDataPaths>[0],
+  defaultDir: string,
+  overrideUserDataDir?: string,
+): void {
+  if (overrideUserDataDir) {
+    applyAppUserDataPaths(paths, overrideUserDataDir);
+    return;
+  }
+  paths.setPath("userData", defaultDir);
+  paths.setPath("sessionData", defaultDir);
 }

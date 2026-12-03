@@ -618,7 +618,9 @@ export function attachPreviewMiddleware(
   if (Number.isFinite(delayMs) && delayMs > 0) {
     middlewares.use((req, _res, next) => {
       const pathname = req.url?.split("?", 1)[0] ?? "/";
-      if (["/api", "/rpc", "/novnc"].some((prefix) => pathname.startsWith(prefix))) {
+      if (
+        ["/api", "/rpc", "/novnc", "/duy-youtube"].some((prefix) => pathname.startsWith(prefix))
+      ) {
         next();
         return;
       }

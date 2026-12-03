@@ -12,6 +12,16 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const edition = vi.hoisted(() => ({ employee: false }));
+vi.mock("../../../lib/enterprise/edition", () => ({
+  get IS_EMPLOYEE_EDITION() {
+    return edition.employee;
+  },
+  get IS_ADMIN_EDITION() {
+    return !edition.employee;
+  },
+}));
+
 vi.mock("../../../lib/query/rpc", () => {
   const rpc = {
     // No earlier versions of the computer's files to restore.
@@ -45,7 +55,8 @@ vi.mock("@lingui/react/macro", () => {
   return { useLingui: () => ({ t }), Trans: ({ children }: { children: ReactNode }) => children };
 });
 vi.mock("@rakazo/ui-web", async (importOriginal) => {
-  const { OptionSelect } = await importOriginal<typeof UiWeb>();
+  const { OptionSelect, Dialog, DialogContent, DialogHeader, DialogTitle } =
+    await importOriginal<typeof UiWeb>();
   const { createContext, useContext } = await import("react");
   const PopoverOpen = createContext<(open: boolean) => void>(() => undefined);
   return {
@@ -64,6 +75,10 @@ vi.mock("@rakazo/ui-web", async (importOriginal) => {
     Input: (props: ComponentProps<"input">) => <input {...props} />,
     Textarea: (props: ComponentProps<"textarea">) => <textarea {...props} />,
     OptionSelect,
+    Dialog,
+    DialogContent,
+    DialogHeader,
+    DialogTitle,
     Switch: ({
       onCheckedChange,
       checked,
@@ -277,6 +292,7 @@ async function selectThinking(label: string) {
 }
 
 beforeEach(() => {
+  edition.employee = false;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   onSave.mockReset().mockResolvedValue(undefined);
   onExport.mockReset().mockResolvedValue(undefined);
@@ -319,6 +335,31 @@ it("shows the profile and folds the settings away", async () => {
       (node) => node.firstChild?.textContent,
     ),
   ).toEqual(["Model", "Notifications", "Own computer"]);
+});
+
+it("restores Duy's configured channel console in the admin bot panel", async () => {
+  await render("[console:Quản lý kênh](/duy-youtube/)", { name: "Duy" });
+  const button = container.querySelector<HTMLButtonElement>('[data-testid="bot-operator-console"]');
+  expect(button?.textContent).toBe("Quản lý kênh");
+  expect(document.querySelector('iframe[title="Quản lý kênh"]')).toBeNull();
+  await act(async () => button?.click());
+  const frame = document.querySelector('iframe[title="Quản lý kênh"]');
+  expect(frame?.getAttribute("src")).toBe("/duy-youtube/");
+});
+
+it("does not show the admin channel console for an unconfigured Duy", async () => {
+  await render("Đăng video", { name: "Duy" });
+  expect(container.querySelector('[data-testid="bot-operator-console"]')).toBeNull();
+});
+
+it("rejects an arbitrary console URL even on Duy", async () => {
+  await render("[console:Quản lý kênh](https://example.com/)", { name: "Duy" });
+  expect(container.querySelector('[data-testid="bot-operator-console"]')).toBeNull();
+});
+
+it("does not show the admin Duy console for another bot", async () => {
+  await render("[console:Quản lý kênh](/duy-youtube/)", { name: "Huy" });
+  expect(container.querySelector('[data-testid="bot-operator-console"]')).toBeNull();
 });
 
 describe("BotSettings model choices", () => {
@@ -918,4 +959,17 @@ describe("BotSettings cached data", () => {
     expect(patch).toMatchObject({ description: "Invoices", computerMode: "dedicated" });
     expect(patch).not.toHaveProperty("name");
   });
+});
+
+it("employee edition hides the three protected bot controls while keeping memory and channel console", async () => {
+  edition.employee = true;
+  await render("[console:Quản lý kênh](/duy-youtube/)", { name: "Duy" });
+  await openSettings();
+  const settings = document.getElementById(settingsButton().getAttribute("aria-controls")!)!;
+  expect(settings.querySelector('textarea[id$="-instructions"]')).toBeNull();
+  expect(settings.querySelector('textarea[id$="-description"]')).toBeNull();
+  expect(settings.querySelector('[data-testid="bot-settings-tools"]')).toBeNull();
+  expect(settings.textContent).toContain("Memory and skills");
+  expect(container.textContent).toContain("Quản lý kênh");
+  expect(onSave).not.toHaveBeenCalled();
 });

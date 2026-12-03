@@ -695,7 +695,16 @@ export function createRepos(
         include: { computer: true },
       });
       if (!bot?.computer) throw new IsolationError();
-      const kind = bot.computer.kind;
+      let kind = bot.computer.kind;
+      if (kind === "desktop") {
+        const settings = await prisma.deploymentSettings.findUnique({ where: { id: "default" } });
+        if (settings?.computerHost !== "this-mac") {
+          kind = newComputerKind(
+            process.env.SANDBOX_PROVIDER ?? "docker",
+            settings?.computerHost,
+          );
+        }
+      }
       // Keep ensure + bot link in one transaction so a capped quota lock covers
       // both steps (a computer row alone does not count until a live bot refs it).
       // A private computer stays with the bot's creator, whoever in the space changes the mode;

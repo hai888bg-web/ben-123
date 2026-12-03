@@ -5,6 +5,7 @@ import type { OrganizationClientOptions } from "better-auth/client/plugins";
 import { emailOTPClient, organizationClient } from "better-auth/client/plugins";
 import type { ReactAuthClient } from "better-auth/react";
 import { createAuthClient } from "better-auth/react";
+import { getEffectiveServerOrigin, getOrCreateDeviceId } from "../enterprise/server-config";
 import { desktopBridge } from "../platform/desktop";
 
 const signupSurface = desktopBridge() ? "desktop" : "web";
@@ -18,8 +19,12 @@ export const authClient: ReactAuthClient<{
     ReturnType<typeof passkeyClient>,
   ];
 }> = createAuthClient({
+  baseURL: getEffectiveServerOrigin(),
   fetchOptions: {
-    headers: { [SIGNUP_SURFACE_HEADER]: signupSurface },
+    headers: {
+      [SIGNUP_SURFACE_HEADER]: signupSurface,
+      "x-rakazo-device-id": getOrCreateDeviceId(),
+    },
   },
   plugins: [organizationClient(), emailOTPClient(), passkeyClient()],
 });

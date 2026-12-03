@@ -36,6 +36,15 @@ describe("bundled desktop renderer", () => {
     for (const pathname of ["/api/auth/session", "/rpc/bots", "/novnc/socket"]) {
       expect(bundledRendererCandidates(root, `${origin}${pathname}`, origin, false)).toBeNull();
     }
+    for (const pathname of [
+      "/duy-youtube",
+      "/duy-youtube/",
+      "/duy-youtube/app.js",
+      "/duy-youtube/api/state",
+    ]) {
+      expect(bundledRendererCandidates(root, `${origin}${pathname}`, origin, true)).toBeNull();
+      expect(bundledRendererCandidates(root, `${origin}${pathname}`, origin, false)).toBeNull();
+    }
     expect(
       bundledRendererCandidates(root, "https://example.net/assets/app-123.js", origin, false),
     ).toBeNull();
@@ -150,8 +159,20 @@ describe("bundled desktop renderer", () => {
       }),
       origin,
     );
+    const fromDuyYoutubeIframe = forwardedRendererRequestInit(
+      new Request(`${origin}/duy-youtube/`, { referrer: `${origin}/app/bot-1` }),
+      origin,
+    );
+    const fromDuyYoutubeScript = forwardedRendererRequestInit(
+      new Request(`${origin}/duy-youtube/app.js`, { referrer: `${origin}/duy-youtube/` }),
+      origin,
+    );
 
     expect(new Headers(fromApp.headers).get("origin")).toBe(origin);
+    expect(fromDuyYoutubeIframe.credentials).toBe("include");
+    expect(new Headers(fromDuyYoutubeIframe.headers).get("origin")).toBe(origin);
+    expect(fromDuyYoutubeScript.credentials).toBe("include");
+    expect(new Headers(fromDuyYoutubeScript.headers).get("origin")).toBe(origin);
     for (const options of [fromPopup, fromSandbox, unattributed, fromForeignPage]) {
       expect(options.headers).toBeUndefined();
     }

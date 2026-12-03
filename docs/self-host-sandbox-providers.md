@@ -44,13 +44,13 @@ allowance.
 ### Signing in instead of pasting keys
 
 A provider can offer OAuth sign-in for accounts. Once the deployment registers an app with that
-provider, the account form shows **Sign in to <provider>** in place of the key fields. Rakazo
+provider, the account form shows **Sign in to <provider>** in place of the key fields. HT-Group
 keeps the tokens encrypted, refreshes them once across all processes, and ends the sign-in at the
 provider when the account switches away from it.
 
 Boat supports this. Register an app with the redirect URI `<WEB_ORIGIN>/computers/sign-in/callback`
 (`boat app create "<name>" --redirect-uri <that URI>`), then set `BOAT_OAUTH_CLIENT_ID` and
-`BOAT_OAUTH_CLIENT_SECRET` on the API and worker. Rakazo asks only for the scopes it uses, and may
+`BOAT_OAUTH_CLIENT_SECRET` on the API and worker. HT-Group asks only for the scopes it uses, and may
 delete only sandboxes it created.
 
 ## Choosing a provider
@@ -65,17 +65,17 @@ Native file reads and workspace exports are limited to 8 MiB per file. A larger 
 - **Docker** is the quick-start default for published images and for a source checkout / full local
   Compose stack. Workspace bots share a persistent Team Computer by default; Private computers are
   optional. Keep the supervisor private, as the included Compose files do.
-- **E2B** runs bot computers away from the Rakazo host and is a good choice for public or multi-user
-  production deployments. Rakazo checkpoints the portable workspace and browser-profile directory to
+- **E2B** runs bot computers away from the HT-Group host and is a good choice for public or multi-user
+  production deployments. HT-Group checkpoints the portable workspace and browser-profile directory to
   `DATA_DIR`; the E2B disk is a runtime cache, not the durable source of truth.
 - **Daytona** provides the same remote-computer contract through Daytona sandboxes. Configure
   `DAYTONA_API_KEY` and optionally `DAYTONA_API_URL` / `DAYTONA_TARGET` / `DAYTONA_SNAPSHOT`.
 - **CreateOS** provides the same remote-computer contract through CreateOS desktop sandboxes.
   Configure `CREATEOS_SANDBOX_API_KEY` and optionally `CREATEOS_SANDBOX_BASE_URL`,
-  `CREATEOS_SANDBOX_SHAPE`, or `CREATEOS_SANDBOX_ROOTFS`. Rakazo defaults to
+  `CREATEOS_SANDBOX_SHAPE`, or `CREATEOS_SANDBOX_ROOTFS`. HT-Group defaults to
   `https://api.sb.createos.sh`, `s-2vcpu-2gb`, and `desktop:1`.
 - **Boat** provides a managed Linux desktop through `BOAT_API_KEY` and optionally
-  `BOAT_API_URL`. Rakazo always creates or resumes sandboxes with `noEnv: true`, keeps the portable
+  `BOAT_API_URL`. HT-Group always creates or resumes sandboxes with `noEnv: true`, keeps the portable
   workspace under `/home/user/rakazo-home`, and refreshes a two-hour TTL. Boat uses the shared Linux
   desktop runtime and protected port routes for concurrent bot desktops. Each bot has its own
   persistent Chrome profile; logins are not shared between bots.
@@ -194,7 +194,7 @@ Run checkpoints record a revision without exporting files or changing the comput
 `suspending`, so they do not interrupt its screen. An intentional stop or idle shutdown still
 closes the screen.
 
-This option applies to the local home store. With `OBJECT_STORAGE_BUCKET` configured, Rakazo
+This option applies to the local home store. With `OBJECT_STORAGE_BUCKET` configured, HT-Group
 ignores the home claim and continues copying workspaces. A mounted home retains the latest files;
 it is not an immutable snapshot or a backup. Keep encrypted, off-host backups of the data volume.
 
@@ -224,7 +224,7 @@ The two `HOME_COLOCATE` settings are required. They keep computers on a node wit
 application pods. A ReadWriteOnce volume can be used by multiple pods on the same node; it does
 not mean one pod only. A ReadWriteOncePod claim is unsuitable for this shared layout. See
 [Kubernetes volume access modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes).
-The directory must be writable by the computer image's uid/gid 1000. Rakazo sets `fsGroup: 1000`
+The directory must be writable by the computer image's uid/gid 1000. HT-Group sets `fsGroup: 1000`
 and mounts the exact `homes/<home key>` subpath, not the whole data directory.
 
 #### Keeping a separate computer namespace on k3s
@@ -257,7 +257,7 @@ server-side dry runs before replacing live pods.
 
 #### Move existing computers without losing their files
 
-1. Wait for bot jobs and manual computer sessions to finish. Stop each computer through Rakazo
+1. Wait for bot jobs and manual computer sessions to finish. Stop each computer through HT-Group
    and confirm its save succeeds. Do not delete an unmounted pod first: its newest files may
    exist only inside that pod.
 2. Back up the data volume, including `homes` and `home-revisions`, and record checksums of
@@ -269,12 +269,12 @@ server-side dry runs before replacing live pods.
    `/home/rakazo` with that computer's `homes/<home key>` subpath. A successful boot alone does
    not prove the home is mounted.
 5. Compare the saved file checksums. Write a small test file in the computer, stop and start it
-   through Rakazo, then verify that file again. Confirm that finishing a bot task no longer
+   through HT-Group, then verify that file again. Confirm that finishing a bot task no longer
    disconnects the screen during its workspace checkpoint before moving the remaining computers.
 
 For rollback, stop computers cleanly before removing mounts or changing the storage mapping.
 Retain the shared directory and the backup. Removing the environment variable alone does not
-unmount an existing pod; Rakazo still detects its mounted home to avoid copying over live files.
+unmount an existing pod; HT-Group still detects its mounted home to avoid copying over live files.
 A replacement unmounted pod restores from the saved server directory.
 
 #### When a computer still feels slow
@@ -358,7 +358,7 @@ instance on a network the host routes to the computers.
 
 ### Restricted project and certificate
 
-Give Rakazo a project and a client certificate that can reach nothing else. A restricted
+Give HT-Group a project and a client certificate that can reach nothing else. A restricted
 certificate cannot change its project's restrictions or limits. On the Incus host:
 
 ```bash
@@ -404,7 +404,7 @@ Each computer is an [exe.dev](https://exe.dev) VM booted from the published comp
 API and worker use exe.dev's [HTTPS API](https://exe.dev/docs/https-api), through its SDK, to
 create and delete VMs and to run commands in them; screens go through exe.dev's HTTPS proxy, which
 lets in only requests carrying a token for that VM. No supervisor, Docker socket or open port on
-the Rakazo host is involved, so Rakazo itself can run anywhere that reaches `exe.dev` and
+the HT-Group host is involved, so HT-Group itself can run anywhere that reaches `exe.dev` and
 `*.exe.xyz` over HTTPS.
 
 | Variable                     | Default                                | Notes                                                                                                                |
@@ -418,9 +418,9 @@ the Rakazo host is involved, so Rakazo itself can run anywhere that reaches `exe
 Computers without the key fall back to `none`.
 
 Each start creates a standalone VM (`new --sandbox`) named `rakazo-<16 hex digits>` with the
-comment `rakazo computer for bot <bot id>`; Rakazo never reuses or deletes a VM with another name,
+comment `rakazo computer for bot <bot id>`; HT-Group never reuses or deletes a VM with another name,
 another bot's comment or, when `EXE_SANDBOX_TAG` is set, without that tag. The computer image
-must start its desktop as uid 1000 even when the VM starts its entrypoint as root. Rakazo runs
+must start its desktop as uid 1000 even when the VM starts its entrypoint as root. HT-Group runs
 bot commands as uid 1000 with no privilege escalation. VMs are deleted when their computer stops:
 the saved workspace is the
 persistence boundary, copied in when a computer starts and saved back when it stops, as on Incus.
@@ -434,8 +434,8 @@ attach integrations to other tags to keep them away.
 
 ### The key
 
-Give Rakazo a key limited to the commands it runs and to VMs with one tag. exe.dev puts a
-tag-limited key's tag on every VM it creates, so such a key reaches only Rakazo's computers and
+Give HT-Group a key limited to the commands it runs and to VMs with one tag. exe.dev puts a
+tag-limited key's tag on every VM it creates, so such a key reaches only HT-Group's computers and
 none of the account's other VMs or settings, and `EXE_SANDBOX_TAG` can stay unset. Standalone VMs
 need a plan that includes them.
 
@@ -445,10 +445,10 @@ An API token is one line, which suits a `.env` file. On a computer signed in to 
 ssh exe.dev 'ssh-key generate-api-key --label=rakazo --tag=rakazo --exp=1y --cmds="new,ls,ssh,rm,ssh-key generate-api-key"'
 ```
 
-Set `EXE_SANDBOX_KEY` to the `exe1.` token it prints. With a token, Rakazo asks exe.dev for each
+Set `EXE_SANDBOX_KEY` to the `exe1.` token it prints. With a token, HT-Group asks exe.dev for each
 VM's screen token (`ssh-key generate-api-key --vm`), which lasts a day.
 
-An SSH key needs no extra command: Rakazo signs short-lived API tokens and the VMs' screen tokens
+An SSH key needs no extra command: HT-Group signs short-lived API tokens and the VMs' screen tokens
 with it.
 
 ```bash
@@ -461,7 +461,7 @@ line (`tr -d '\n' < rakazo-exe`).
 
 ## `local-vm`
 
-Each computer is one lightweight Linux VM on the Mac running Rakazo, started from the published
+Each computer is one lightweight Linux VM on the Mac running HT-Group, started from the published
 computer image by Apple's [`container`](https://github.com/apple/container) runtime
 (Virtualization.framework). It needs Apple silicon and macOS 26 or newer, with the `container`
 system service started; no Docker, supervisor or socket is involved.
@@ -479,7 +479,7 @@ start command and every command run as uid 1000 with no capabilities and no priv
 As with Incus, VMs are removed when they stop: the saved workspace is copied in when a computer
 starts and saved back when it stops. The API, worker and web reach the screen on the VM's address.
 
-Before a computer is used, Rakazo loads an nftables firewall into the VM as root and checks it is
+Before a computer is used, HT-Group loads an nftables firewall into the VM as root and checks it is
 in place; if that fails, the VM is removed and the start fails. The firewall allows the public
 internet and DNS to the VM's gateway, and rejects everything else to the Mac, the LAN,
 link-local and cloud-metadata, CGNAT, multicast and other private addresses (the same list as the
@@ -532,18 +532,18 @@ Runs API/web without provisioning bot computers.
 
 Set `SANDBOX_PROVIDER` to exactly one of:
 
-| Value          | Credential                                       | Notes                                                                                                                                                                                                                                                     |
-| -------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `e2b`          | `E2B_API_KEY`                                    | Hosted sandboxes                                                                                                                                                                                                                                          |
-| `novita`       | `NOVITA_API_KEY`                                 | Build the desktop template first; optional `SANDBOX_TEMPLATE`                                                                                                                                                                                             |
-| `daytona`      | `DAYTONA_API_KEY`                                | Optional `DAYTONA_API_URL`, `DAYTONA_TARGET`, `DAYTONA_SNAPSHOT`                                                                                                                                                                                          |
-| `boat`         | `BOAT_API_KEY`                                   | Optional `BOAT_API_URL` (see `.env.example`)                                                                                                                                                                                                              |
-| `boxd`         | `BOXD_API_KEY`                                   | Optional `BOXD_ORG` to create computers in a boxd organization                                                                                                                                                                                            |
-| `instabox`     | `INSTABOX_API_KEY`                               | Computers start in the key's organization; see [instabox computers](#instabox-computers)                                                                                                                                                                  |
-| `createos`     | `CREATEOS_SANDBOX_API_KEY`                       | Optional `CREATEOS_SANDBOX_BASE_URL`, `CREATEOS_SANDBOX_SHAPE`, `CREATEOS_SANDBOX_ROOTFS`                                                                                                                                                                 |
-| `digitalocean` | `DIGITALOCEAN_TOKEN`                             | DigitalOcean Harness Runtime sandboxes; see [DigitalOcean computers](#digitalocean-computers)                                                                                                                                                             |
-| `railway`      | `RAILWAY_API_TOKEN` and `RAILWAY_ENVIRONMENT_ID` | Optional `RAILWAY_SANDBOX_REGION`; `RAILWAY_MAX_WORKSPACE_FILE_BYTES` (default 64 MiB) caps each workspace file Rakazo reads or saves. Railway supplies the environment ID when Rakazo runs there; see the [Railway template](../infra/railway/README.md) |
-| `wuying`       | `WUYING_*` (below)                               | One existing Wuying cloud computer (Windows)                                                                                                                                                                                                              |
+| Value          | Credential                                       | Notes                                                                                                                                                                                                                                                         |
+| -------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e2b`          | `E2B_API_KEY`                                    | Hosted sandboxes                                                                                                                                                                                                                                              |
+| `novita`       | `NOVITA_API_KEY`                                 | Build the desktop template first; optional `SANDBOX_TEMPLATE`                                                                                                                                                                                                 |
+| `daytona`      | `DAYTONA_API_KEY`                                | Optional `DAYTONA_API_URL`, `DAYTONA_TARGET`, `DAYTONA_SNAPSHOT`                                                                                                                                                                                              |
+| `boat`         | `BOAT_API_KEY`                                   | Optional `BOAT_API_URL` (see `.env.example`)                                                                                                                                                                                                                  |
+| `boxd`         | `BOXD_API_KEY`                                   | Optional `BOXD_ORG` to create computers in a boxd organization                                                                                                                                                                                                |
+| `instabox`     | `INSTABOX_API_KEY`                               | Computers start in the key's organization; see [instabox computers](#instabox-computers)                                                                                                                                                                      |
+| `createos`     | `CREATEOS_SANDBOX_API_KEY`                       | Optional `CREATEOS_SANDBOX_BASE_URL`, `CREATEOS_SANDBOX_SHAPE`, `CREATEOS_SANDBOX_ROOTFS`                                                                                                                                                                     |
+| `digitalocean` | `DIGITALOCEAN_TOKEN`                             | DigitalOcean Harness Runtime sandboxes; see [DigitalOcean computers](#digitalocean-computers)                                                                                                                                                                 |
+| `railway`      | `RAILWAY_API_TOKEN` and `RAILWAY_ENVIRONMENT_ID` | Optional `RAILWAY_SANDBOX_REGION`; `RAILWAY_MAX_WORKSPACE_FILE_BYTES` (default 64 MiB) caps each workspace file HT-Group reads or saves. Railway supplies the environment ID when HT-Group runs there; see the [Railway template](../infra/railway/README.md) |
+| `wuying`       | `WUYING_*` (below)                               | One existing Wuying cloud computer (Windows)                                                                                                                                                                                                                  |
 
 Remote paths still need a working API/worker; they do not replace Postgres or
 the web UI. They require egress to the provider. For air-gapped hosts prefer
@@ -573,7 +573,7 @@ computer's owner and space. A run starts when the computer becomes ready (boot t
 counted) and ends when it stops. `endReason` says how: `stopped`, `idle`, `active_limit`,
 `replaced` (update, recovery, or reset), `gone` (the provider had already stopped or lost
 the sandbox), `deleted`, or `reconciled` (the end was never seen; the worker found the
-computer no longer running). For `gone` and `reconciled`, `endedAt` is when Rakazo
+computer no longer running). For `gone` and `reconciled`, `endedAt` is when HT-Group
 noticed, so the true end may be earlier. The worker also opens the run of a running
 computer whose start was not recorded. An open run whose computer still reads as running
 is a computer that may be left on. Deleting a user or space keeps their runs with
@@ -712,7 +712,7 @@ the instabox account's vault, so secrets saved on that account never reach a bot
 The desktop is served on the computer's public HTTPS address; every screen and terminal still
 needs its own token, which the desktop gateway checks. Stopping a computer suspends it with its
 memory. instabox also pauses a computer after 30 idle minutes, later than the default
-`SANDBOX_IDLE_MS`, so Rakazo normally stops it first. One key's computers share its account's
+`SANDBOX_IDLE_MS`, so HT-Group normally stops it first. One key's computers share its account's
 limits on requests at once (API calls, and connections to screens and terminals), so a
 deployment with many active computers at the same time can see them slow down.
 
@@ -725,7 +725,7 @@ restarts it, so its running programs end. A running computer keeps its size.
 
 DigitalOcean computers are Harness Runtime sandboxes with no agent harness, on DigitalOcean's
 stock Ubuntu image; the first start installs the desktop tools and Chrome. Every computer of
-one size starts from one environment config named `rakazo-computer-…`, which Rakazo creates in
+one size starts from one environment config named `rakazo-computer-…`, which HT-Group creates in
 the team on first use and keeps for later computers.
 
 DigitalOcean publishes no address for a sandbox's ports, so the web server reaches each screen
@@ -734,7 +734,7 @@ page load and socket of a screen opens a tunnel, and all of them, with every com
 transfer, count toward the token's API rate limit, so a deployment with many active computers
 can see them slow down.
 
-Stopping a computer pauses it with its memory. Rakazo's own idle sleep decides when; the
+Stopping a computer pauses it with its memory. HT-Group's own idle sleep decides when; the
 sandboxes are created with DigitalOcean's idle pause off. New
 computers start at 4 vCPUs and 8 GB, or 16 vCPUs and 32 GB on an xlarge plan; DigitalOcean has
 no large size, so those start at standard. A command runs for at most 15 minutes.
@@ -759,14 +759,14 @@ provisioning and desktop access.
 Set `RAKAZO_COMPUTER_PROXY` on the API and worker to send the browser on every Railway computer
 through an upstream proxy, for example `http://user:pass@proxy.example.com:8080` or
 `socks5://user:pass@proxy.example.com:1080`. Chrome cannot send proxy credentials from policy, so
-when a computer is prepared Rakazo installs `tinyproxy`, writes its config (credentials included)
+when a computer is prepared HT-Group installs `tinyproxy`, writes its config (credentials included)
 to a root-only file, starts it on `127.0.0.1:18080`, and adds a managed Chrome policy that points
 the browser there. Loopback stays direct so the bot's page tools still reach the browser.
 
 The credentials are not secret from the people using your bots. Bot commands run as root on the
 computer, so a user can ask a bot to read the config, and any program on the computer can send
 traffic through the loopback proxy. Set it only when you trust everyone who can use a bot on this
-deployment, and give Rakazo its own proxy login with a usage cap so a leak is limited and easy to
+deployment, and give HT-Group its own proxy login with a usage cap so a leak is limited and easy to
 revoke.
 
 The setting applies to every bot. It covers the browser only: terminal commands go direct. The

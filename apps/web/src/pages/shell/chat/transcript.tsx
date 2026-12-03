@@ -70,7 +70,7 @@ import { useReplyAnnouncement } from "./use-reply-announcement";
 export function bubbleFrameWidth(role: ThreadMessage["role"]) {
   return role === "user"
     ? "max-w-[min(84%,calc(100%_-_8rem),39rem)] [@media(hover:none)]:max-w-[min(84%,39rem)]"
-    : "max-w-[min(88%,calc(100%_-_8rem),39rem)] [@media(hover:none)]:max-w-[min(88%,39rem)]";
+    : "max-w-[min(94%,calc(100%_-_6rem),48rem)] [@media(hover:none)]:max-w-[min(94%,48rem)]";
 }
 
 /** Rows drawn in the frame a chat opens; the rest mount right after without blocking input. */

@@ -1,10 +1,23 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { startHostComputerServer } from "@rakazo/adapters/host-computer-server";
 import type { HostScreen } from "@rakazo/adapters/host-screen";
 import { readPrivateFile, writePrivateFile } from "../setup/setup-store.js";
 import type { StackChoice } from "./docker-move.js";
+
+/** Verifies that `host-computer-consent` matches the active 64-hex host credential. */
+export function hasValidHostConsent(
+  consent: string | null | undefined,
+  token: string,
+): boolean {
+  return Boolean(
+    consent &&
+      /^[a-f0-9]{64}$/.test(token) &&
+      /^[a-f0-9]{64}$/.test(consent) &&
+      timingSafeEqual(Buffer.from(consent), Buffer.from(token)),
+  );
+}
 
 /** App-private credentials and consent, never sent to a renderer or a connected remote server. */
 export async function prepareHostComputer(
@@ -43,7 +56,7 @@ export async function prepareHostComputer(
     await server.close();
     throw error;
   }
-  let allowed = (await readPrivateFile(consentFile, 128)) === token;
+  let allowed = hasValidHostConsent(await readPrivateFile(consentFile, 128), token);
   let active = false;
   let consentIntent = 0;
   let consentWrites: Promise<void> = Promise.resolve();

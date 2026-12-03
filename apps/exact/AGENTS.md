@@ -32,8 +32,8 @@ whether notes are sent and whether to keep a diary; under `never`, skip all of t
 
 ## This app
 
-This is Rakazo Exact, the alpha client built with Exact, for macOS, iOS and web. Keep alpha setup in this folder and use
-the shared Rakazo API. Use the Exact revision documented in `README.md` for verification. When
+This is HT-Group Exact, the alpha client built with Exact, for macOS, iOS and web. Keep alpha setup in this folder and use
+the shared HT-Group API. Use the Exact revision documented in `README.md` for verification. When
 updating that revision, verify the three supported hosts before changing the documented pin.
 Only distribute a build or submit feedback to Exact when the user asks.
 

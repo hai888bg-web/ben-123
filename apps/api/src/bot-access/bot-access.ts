@@ -11,20 +11,28 @@ import {
 import type { Auth } from "@rakazo/auth";
 import type { McpOAuthGrant } from "@rakazo/auth/mcp-oauth";
 import type { Actor, PublicBot, PublicTask } from "@rakazo/contracts";
-import { taskSettled } from "@rakazo/contracts";
+import { ENTERPRISE_ERROR_CODES, taskSettled } from "@rakazo/contracts";
 import { ClientError, deadlineSignal } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import {
   assertSpaceNotPaused,
+  listGrantedBotIdsForUser,
   runAsSystem,
   runAsTenant,
   SpacePausedError,
   spacePaused,
 } from "@rakazo/db";
 import { clientErrorStatus } from "../client-error-status.js";
+import { isLicenseStillActive, verifyEmployeeLicense } from "../enterprise/license-gate.js";
+import { assertEmployeeWithinQuota } from "../enterprise/token-quota-guard.js";
 import type { createRouter } from "../router.js";
 import { handleRpcError } from "../rpc-errors.js";
 import { ownSentTask, TASK_EVENTS } from "../threads/thread-send.js";
+import {
+  isEmployeeRoleContext,
+  listEmployeeGrantedBotsMeta,
+  resolveEmployeeBotAccess,
+} from "../threads/thread-target.js";
 
 /** Live task streams and waits one key may hold open in one process. */
 export const MAX_OPEN_FOLLOWS_PER_KEY = 20;
@@ -56,17 +64,18 @@ export function presentedApiKey(headers: Headers): string | null {
  */
 export function publicApiFailure(
   error: unknown,
-): { status: number; message: string; retryAfterSeconds?: number } | null {
+): { status: number; code?: string; message: string; retryAfterSeconds?: number } | null {
   if (error instanceof ApiKeyRefusal)
     return {
       status: clientErrorStatus(error.kind),
+      code: error.code,
       message: error.message,
       retryAfterSeconds: error.retryAfterSeconds,
     };
   if (error instanceof ClientError)
-    return { status: clientErrorStatus(error.kind), message: error.message };
+    return { status: clientErrorStatus(error.kind), code: error.code, message: error.message };
   if (error instanceof ORPCError && (error.status < 500 || error.status === 503))
-    return { status: error.status, message: error.message };
+    return { status: error.status, code: error.code, message: error.message };
   return null;
 }
 
@@ -77,7 +86,15 @@ export type BotAccessDeps = {
   jobs: Pick<JobPublisher, "enqueue" | "enqueueIn">;
   /** Derives each callback's signing secret; see `taskCallbackRootKey`. */
   taskCallbackRootKey: string;
+  adminEmails?: readonly string[];
 };
+
+function envAdminEmails(): string[] {
+  return (process.env.RAKAZO_ADMIN_EMAILS ?? "")
+    .split(/[\s,]+/)
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
 
 /**
  * What an API key can do with the bots its person can use. Every bot action goes through the
@@ -86,6 +103,7 @@ export type BotAccessDeps = {
  */
 export function createBotAccess(deps: BotAccessDeps) {
   const { prisma } = deps;
+  const adminEmails = deps.adminEmails ?? envAdminEmails();
   // Live follows each key holds in this process; each one listens and rechecks its key.
   const openFollows = new Map<string, number>();
   /** Checked before a message is sent too, so a refused follow never leaves a turn behind. */
@@ -100,6 +118,137 @@ export function createBotAccess(deps: BotAccessDeps) {
     if (open > 0) openFollows.set(keyId, open);
     else openFollows.delete(keyId);
   };
+
+  async function resolveUserOrganizationId(userId: string): Promise<string | undefined> {
+    return runAsSystem("resolve caller organization for bot access", async () => {
+      if (prisma.employeeLicense?.findFirst) {
+        const license = await prisma.employeeLicense.findFirst({
+          where: { userId },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { organizationId: true },
+        });
+        if (license?.organizationId) return license.organizationId;
+      }
+      if (prisma.member?.findFirst) {
+        const enterpriseMember = await prisma.member.findFirst({
+          where: {
+            userId,
+            role: { not: "guest" },
+            organization: {
+              OR: [{ employeeLicenses: { some: {} } }, { departments: { some: {} } }],
+            },
+          },
+          orderBy: [{ createdAt: "desc" }],
+          select: { organizationId: true },
+        });
+        if (enterpriseMember?.organizationId) return enterpriseMember.organizationId;
+      }
+      if (prisma.spaceMember?.findFirst) {
+        const spaceMembership = await prisma.spaceMember.findFirst({
+          where: { userId, space: { deletingAt: null } },
+          orderBy: [{ space: { isDefault: "desc" } }, { createdAt: "asc" }],
+          select: { space: { select: { organizationId: true } } },
+        });
+        return spaceMembership?.space?.organizationId ?? undefined;
+      }
+      return undefined;
+    });
+  }
+
+  async function resolveCallerEnterprise(caller: BotCaller, deviceId?: string) {
+    const organizationId = await resolveUserOrganizationId(caller.userId);
+    const hasLicenseTable = Boolean(
+      (prisma as { employeeLicense?: { findFirst?: unknown } }).employeeLicense?.findFirst,
+    );
+    if (!hasLicenseTable) {
+      return {
+        role: "super_admin" as const,
+        isAdmin: false,
+        isEmployee: false,
+        licenseId: null,
+        organizationId: organizationId ?? null,
+        licenseStatus: null,
+        expiresAt: null,
+        maxDevices: null,
+      };
+    }
+    return verifyEmployeeLicense(prisma, {
+      userId: caller.userId,
+      organizationId,
+      email: caller.email,
+      adminEmails,
+      deviceId,
+    });
+  }
+
+  async function callerStillGrants(
+    caller: BotCaller,
+    spaceId: string,
+    options?: { organizationId?: string | null; isEmployee?: boolean; botId?: string },
+  ): Promise<boolean> {
+    const organizationId =
+      options?.organizationId ?? (await resolveUserOrganizationId(caller.userId));
+    const hasLicenseTable = Boolean(
+      (prisma as { employeeLicense?: { findFirst?: unknown } }).employeeLicense?.findFirst,
+    );
+    const licenseActive = hasLicenseTable
+      ? await isLicenseStillActive(prisma, caller.userId, {
+          email: caller.email,
+          adminEmails,
+          organizationId: organizationId ?? undefined,
+        })
+      : true;
+    if (!licenseActive) return false;
+
+    if (options?.isEmployee && organizationId) {
+      const [callerOk, spaceOk, grantedOk] = await runAsSystem(
+        "recheck employee mcp grant",
+        async () => {
+          const authOk =
+            "keyId" in caller
+              ? Boolean(
+                  prisma.apiKey?.findFirst
+                    ? await prisma.apiKey.findFirst({
+                        where: {
+                          id: caller.keyId,
+                          referenceId: caller.userId,
+                          enabled: { not: false },
+                          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+                          user: { deactivatedAt: null },
+                        },
+                        select: { id: true },
+                      })
+                    : { id: caller.keyId },
+                )
+              : await caller.stillActive();
+          const space = prisma.space?.findFirst
+            ? await prisma.space.findFirst({
+                where: { id: spaceId, organizationId, deletingAt: null },
+                select: { id: true },
+              })
+            : { id: spaceId };
+          const hasGrantTable = Boolean(
+            (prisma as { departmentBotGrant?: { findMany?: unknown } }).departmentBotGrant
+              ?.findMany,
+          );
+          const granted =
+            options.botId && hasGrantTable
+              ? (
+                  await listGrantedBotIdsForUser(prisma, { organizationId, userId: caller.userId })
+                ).includes(options.botId)
+              : true;
+          return [
+            authOk,
+            Boolean(space) && !(await spacePaused(prisma, spaceId)),
+            granted,
+          ] as const;
+        },
+      );
+      return callerOk && spaceOk && grantedOk;
+    }
+
+    return stillGrants(caller, spaceId);
+  }
 
   async function authenticate(headers: Headers): Promise<KeyCaller> {
     const key = presentedApiKey(headers);
@@ -120,7 +269,11 @@ export function createBotAccess(deps: BotAccessDeps) {
     });
     // The directory turned the account off: its keys stop with its sessions.
     if (!user || user.deactivatedAt) throw new ApiKeyRefusal("UNAUTHORIZED", "Invalid API key");
-    return { userId: verified.userId, email: user.email, keyId: verified.keyId };
+    // LICENSE GATE cho MCP (/api/mcp): Kiểm tra License & Device Binding trước khi cho gọi bất kỳ MCP tool nào.
+    const deviceId = headers.get("x-rakazo-device-id")?.trim() || undefined;
+    const caller: KeyCaller = { userId: verified.userId, email: user.email, keyId: verified.keyId };
+    await resolveCallerEnterprise(caller, deviceId);
+    return caller;
   }
 
   /** The member the caller is in a Space, or nothing once they left it or it is being deleted. */
@@ -149,7 +302,12 @@ export function createBotAccess(deps: BotAccessDeps) {
     );
   }
 
-  function client(caller: BotCaller, actor: Actor, signal?: AbortSignal) {
+  function client(
+    caller: BotCaller,
+    actor: Actor,
+    signal?: AbortSignal,
+    options?: { organizationId?: string | null; isEmployee?: boolean; botId?: string },
+  ) {
     return createRouterClient(deps.router, {
       // Domain errors become the same answers the app's own requests get.
       interceptors: [onError((error, { path }) => handleRpcError(error, path, signal))],
@@ -158,7 +316,7 @@ export function createBotAccess(deps: BotAccessDeps) {
         signal,
         // A long wait ends when the key is revoked, the account is turned off or the person
         // leaves the Space.
-        stillAuthorized: () => stillGrants(caller, actor.spaceId),
+        stillAuthorized: () => callerStillGrants(caller, actor.spaceId, options),
       },
     });
   }
@@ -177,7 +335,28 @@ export function createBotAccess(deps: BotAccessDeps) {
   }
 
   /** The bots of the caller's Spaces that are not paused. */
-  async function listBots(caller: BotCaller): Promise<Array<PublicBot & { actor: Actor }>> {
+  async function listBotsForEnterprise(
+    caller: BotCaller,
+    enterprise: Awaited<ReturnType<typeof resolveCallerEnterprise>>,
+  ): Promise<Array<PublicBot & { actor: Actor }>> {
+    if (isEmployeeRoleContext(enterprise)) {
+      const granted = await listEmployeeGrantedBotsMeta(
+        prisma,
+        { userId: caller.userId, spaceId: "" },
+        enterprise,
+      );
+      return granted.map((bot) => ({
+        id: bot.id,
+        name: bot.name,
+        space: { id: bot.spaceId, name: bot.spaceName },
+        actor: {
+          userId: caller.userId,
+          spaceId: bot.spaceId,
+          email: caller.email,
+          isDeploymentOwner: false,
+        },
+      }));
+    }
     const spaces = (await spaceActors(caller)).filter((space) => !space.paused);
     const listed = await Promise.all(
       spaces.map(async ({ actor, spaceName }) =>
@@ -192,15 +371,39 @@ export function createBotAccess(deps: BotAccessDeps) {
     return listed.flat();
   }
 
+  async function listBots(caller: BotCaller): Promise<Array<PublicBot & { actor: Actor }>> {
+    const enterprise = await resolveCallerEnterprise(caller);
+    return listBotsForEnterprise(caller, enterprise);
+  }
+
   /** A bot by id, or by a name only one of the caller's bots has. */
   async function resolveBot(caller: BotCaller, ref: string) {
-    const bots = await listBots(caller);
+    const enterprise = await resolveCallerEnterprise(caller);
+    const bots = await listBotsForEnterprise(caller, enterprise);
     const byId = bots.find((bot) => bot.id === ref);
     if (byId) return byId;
     const named = bots.filter((bot) => bot.name.toLowerCase() === ref.toLowerCase());
     if (named.length === 1) return named[0]!;
     if (named.length > 1)
       throw new ClientError("BAD_REQUEST", "More than one bot has that name; use its id");
+    if (isEmployeeRoleContext(enterprise) && enterprise.organizationId && prisma.bot?.findFirst) {
+      const orgBot = await runAsSystem("check if ungranted bot exists in org", () =>
+        prisma.bot.findFirst({
+          where: {
+            space: { organizationId: enterprise.organizationId!, deletingAt: null },
+            OR: [{ id: ref }, { name: { equals: ref, mode: "insensitive" } }],
+          },
+          select: { id: true },
+        }),
+      );
+      if (orgBot) {
+        throw new ClientError(
+          "FORBIDDEN",
+          "You do not have access to this bot.",
+          ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+        );
+      }
+    }
     const paused = (await spaceActors(caller)).filter((space) => space.paused);
     if (
       paused.length &&
@@ -219,16 +422,38 @@ export function createBotAccess(deps: BotAccessDeps) {
 
   /** The task's Space as its owner's member, found by a narrow lookup that spans Spaces. */
   async function taskActor(caller: BotCaller, taskId: string) {
+    const enterprise = await resolveCallerEnterprise(caller);
     const task = await runAsSystem("find the Space of an API caller's task", () =>
       prisma.task.findFirst({
         where: { id: taskId, userId: caller.userId },
         select: { spaceId: true, botId: true },
       }),
     );
-    const actor = task && (await memberActor(caller, task.spaceId));
-    if (!task || !actor) throw new ClientError("NOT_FOUND", "No task with that id");
+    if (!task) throw new ClientError("NOT_FOUND", "No task with that id");
+    if (isEmployeeRoleContext(enterprise)) {
+      await resolveEmployeeBotAccess(
+        prisma,
+        { userId: caller.userId, spaceId: task.spaceId },
+        enterprise,
+        task.botId,
+        { includeArchived: true },
+      );
+      await assertSpaceNotPaused(prisma, task.spaceId);
+      return {
+        actor: {
+          userId: caller.userId,
+          spaceId: task.spaceId,
+          email: caller.email,
+          isDeploymentOwner: false,
+        },
+        botId: task.botId,
+        enterprise,
+      };
+    }
+    const actor = await memberActor(caller, task.spaceId);
+    if (!actor) throw new ClientError("NOT_FOUND", "No task with that id");
     await assertSpaceNotPaused(prisma, actor.spaceId);
-    return { actor, botId: task.botId };
+    return { actor, botId: task.botId, enterprise };
   }
 
   async function readTask(actor: Actor, taskId: string, beforeSeq?: number): Promise<PublicTask> {
@@ -253,8 +478,31 @@ export function createBotAccess(deps: BotAccessDeps) {
   }
 
   /** Sends one message to a bot's chat, as the person would from the app. */
-  async function send(caller: BotCaller, actor: Actor, botId: string, text: string) {
-    const rpc = client(caller, actor);
+  async function send(
+    caller: BotCaller,
+    actor: Actor,
+    botId: string,
+    text: string,
+    enterprise?: Awaited<ReturnType<typeof resolveCallerEnterprise>>,
+  ) {
+    const resolvedEnterprise = enterprise ?? (await resolveCallerEnterprise(caller));
+    // TOKEN QUOTA GUARD cho MCP (/api/mcp): Chặn Hard Stop nếu nhân viên đã hết hạn mức Token/USD trong ngày.
+    const hasLicenseTable = Boolean(
+      (prisma as { employeeLicense?: { findFirst?: unknown } }).employeeLicense?.findFirst,
+    );
+    if (hasLicenseTable) {
+      await assertEmployeeWithinQuota(prisma, {
+        userId: caller.userId,
+        organizationId: resolvedEnterprise.organizationId ?? undefined,
+        source: "mcp_server",
+        botId,
+      });
+    }
+    const rpc = client(caller, actor, undefined, {
+      organizationId: resolvedEnterprise.organizationId,
+      isEmployee: isEmployeeRoleContext(resolvedEnterprise),
+      botId,
+    });
     // Read before sending, so a follower sees every event the turn writes.
     const { threadId, cursor } = await rpc.threads.head({ botId });
     const clientNonce = `api:${randomUUID()}`;
@@ -317,8 +565,8 @@ export function createBotAccess(deps: BotAccessDeps) {
    * has ended, the follow-up starts a new one, which is returned and reported to the same address.
    */
   async function sendToTask(caller: BotCaller, taskId: string, text: string) {
-    const { actor, botId } = await taskActor(caller, taskId);
-    const sent = await send(caller, actor, botId, text);
+    const { actor, botId, enterprise } = await taskActor(caller, taskId);
+    const sent = await send(caller, actor, botId, text, enterprise);
     const [callback, joined] = await runAsTenant(actor, () =>
       Promise.all(
         [taskId, sent.taskId].map((id) =>
@@ -341,12 +589,16 @@ export function createBotAccess(deps: BotAccessDeps) {
   }
 
   async function getTask(caller: BotCaller, taskId: string) {
-    const { actor, botId } = await taskActor(caller, taskId);
+    const { actor, botId, enterprise } = await taskActor(caller, taskId);
     // A settled task is never followed, so it needs no cursor and stays readable once its bot
     // is archived.
     const settled = await readTask(actor, taskId);
     if (taskSettled(settled.status)) return { task: settled, actor, cursor: 0 };
-    const { cursor } = await client(caller, actor).threads.head({ botId });
+    const { cursor } = await client(caller, actor, undefined, {
+      organizationId: enterprise.organizationId,
+      isEmployee: isEmployeeRoleContext(enterprise),
+      botId,
+    }).threads.head({ botId });
     return { task: await readTask(actor, taskId), actor, cursor };
   }
 
@@ -363,9 +615,15 @@ export function createBotAccess(deps: BotAccessDeps) {
     yield last;
     if (taskSettled(last.status)) return;
     assertCanFollow(caller);
+    const enterprise = await resolveCallerEnterprise(caller);
+    const authOptions = {
+      organizationId: enterprise.organizationId,
+      isEmployee: isEmployeeRoleContext(enterprise),
+      botId: last.bot_id,
+    };
     const key = followKey(caller);
     openFollows.set(key, (openFollows.get(key) ?? 0) + 1);
-    const events = await client(caller, start.actor, signal)
+    const events = await client(caller, start.actor, signal, authOptions)
       .threads.subscribe({ botId: last.bot_id, cursor: start.cursor })
       .catch((error: unknown) => {
         releaseFollow(key);
@@ -374,6 +632,11 @@ export function createBotAccess(deps: BotAccessDeps) {
     try {
       for await (const event of events) {
         if (event.type === "heartbeat") {
+          const active = await callerStillGrants(caller, start.actor.spaceId, authOptions);
+          if (!active) {
+            await resolveCallerEnterprise(caller);
+            throw new ApiKeyRefusal("UNAUTHORIZED", "Invalid API key");
+          }
           yield null;
           continue;
         }

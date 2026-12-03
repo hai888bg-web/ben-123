@@ -106,7 +106,7 @@ describe("consent grants", () => {
     const status = await aiConsentStatus(deps, actor, { uses: ["model"] });
 
     expect(status.recipients).toEqual([
-      expect.objectContaining({ name: "OpenAI-compatible", allowed: false }),
+      expect.objectContaining({ name: "OpenAI-HT-Group", allowed: false }),
     ]);
   });
 

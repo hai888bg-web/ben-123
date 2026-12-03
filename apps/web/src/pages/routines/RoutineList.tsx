@@ -11,7 +11,17 @@ import {
 import { cronLabels } from "@rakazo/i18n/cron";
 import { Button, Empty, EmptyHeader, EmptyMedia, EmptyTitle, Switch } from "@rakazo/ui-web";
 import type { LucideIcon } from "lucide-react";
-import { Clock, Eye, GitBranch, Globe, Mail, MessageSquare, Plus, Repeat } from "lucide-react";
+import {
+  Clock,
+  Eye,
+  GitBranch,
+  Globe,
+  Mail,
+  MessageSquare,
+  Play,
+  Plus,
+  Repeat,
+} from "lucide-react";
 import { OwnerLabel } from "./routine-editor/access-note";
 
 export function routineTriggerSummary(
@@ -76,9 +86,18 @@ export function RoutineList({
   onStop,
   onToggle,
   preview = false,
+  adminDaily,
 }: {
   /** The first few routines only, for a panel that links to the whole list. */
   preview?: boolean;
+  /** The owner-managed daily workflow. The employee edition permits starting, not editing. */
+  adminDaily?: {
+    routineId: string;
+    notice: string;
+    onStart: () => void;
+    employeeStartOnly?: boolean;
+    dailyControl?: { label: string; disabled: boolean };
+  };
   routines: Routine[];
   /** False while a bot's routines are still loading for the first time. */
   loaded: boolean;
@@ -89,6 +108,23 @@ export function RoutineList({
   /** Turns a routine on or off from its row. */
   onToggle: (routine: Routine, active: boolean) => void;
 }) {
+  const daily = adminDaily && routines.find((routine) => routine.id === adminDaily.routineId);
+  const otherRoutines = daily ? routines.filter((routine) => routine.id !== daily.id) : routines;
+  const dailyCard =
+    daily && adminDaily ? (
+      <AdminDailyCard
+        routine={daily}
+        notice={adminDaily.notice}
+        running={
+          adminDaily.employeeStartOnly ? Boolean(runningRoutineId) : runningRoutineId === daily.id
+        }
+        employeeStartOnly={adminDaily.employeeStartOnly}
+        dailyControl={adminDaily.dailyControl}
+        onEdit={() => onEdit(daily)}
+        onToggle={(active) => onToggle(daily, active)}
+        onStart={adminDaily.onStart}
+      />
+    ) : null;
   // An empty list is only "no routines" once the bot's routines have loaded. Until then, or
   // when that read fails, the plain list still offers Create routine.
   if (preview) {
@@ -108,8 +144,9 @@ export function RoutineList({
     }
     return (
       <div>
-        {upcomingRoutines(routines)
-          .slice(0, ROUTINE_PREVIEW_COUNT)
+        {dailyCard}
+        {upcomingRoutines(otherRoutines)
+          .slice(0, ROUTINE_PREVIEW_COUNT - (daily ? 1 : 0))
           .map((routine) => (
             <RoutineListRow
               key={routine.id}
@@ -143,7 +180,8 @@ export function RoutineList({
   }
   return (
     <div>
-      {routines.map((routine) => (
+      {dailyCard}
+      {otherRoutines.map((routine) => (
         <RoutineListRow
           key={routine.id}
           routine={routine}
@@ -165,6 +203,89 @@ export function RoutineList({
         <Trans>Create routine</Trans>
       </button>
     </div>
+  );
+}
+
+function AdminDailyCard({
+  routine,
+  notice,
+  running,
+  employeeStartOnly = false,
+  dailyControl,
+  onEdit,
+  onToggle,
+  onStart,
+}: {
+  routine: Routine;
+  notice: string;
+  running: boolean;
+  employeeStartOnly?: boolean;
+  dailyControl?: { label: string; disabled: boolean };
+  onEdit: () => void;
+  onToggle: (active: boolean) => void;
+  onStart: () => void;
+}) {
+  const { i18n } = useLingui();
+  const schedule = routine.crons
+    .map((cron) => formatCron(cron, cronLabels(i18n.locale)))
+    .join(", ");
+  return (
+    <section
+      data-testid="admin-daily-workflow"
+      className="mb-3 space-y-3 rounded-xl border border-border bg-muted/30 p-3"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-body-lg font-semibold text-foreground">Quy trình hằng ngày</div>
+          <div className="mt-1 text-body-sm text-muted-foreground">
+            Sỹ → Trang → Huy → Sỹ kiểm định → Duy
+          </div>
+        </div>
+        <span className="shrink-0 text-body-sm text-muted-foreground">
+          {dailyControl?.label ?? (running ? "Đang chạy" : "Kiểm tra khi chạy")}
+        </span>
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 text-body-sm">
+          <div className="flex items-center gap-1.5 text-foreground">
+            <Clock size={14} aria-hidden />
+            {schedule || "Chưa đặt lịch"}
+          </div>
+          <div className="text-muted-foreground">{routine.timezone}</div>
+        </div>
+        {!employeeStartOnly && (
+          <Button variant="outline" size="xs" onClick={onEdit}>
+            Sửa lịch
+          </Button>
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-2 text-body-sm">
+        <span className="flex items-center gap-2">
+          <span>Lịch tự động</span>
+          <span className="text-muted-foreground">
+            {routine.active ? "Đang bật" : "Đã tạm dừng"}
+          </span>
+        </span>
+        {!employeeStartOnly && (
+          <Switch
+            checked={routine.active}
+            onCheckedChange={onToggle}
+            aria-label="Bật lịch hằng ngày"
+          />
+        )}
+      </div>
+      <Button
+        className="w-full"
+        disabled={dailyControl ? dailyControl.disabled || running : running}
+        onClick={onStart}
+        data-testid="admin-daily-start"
+      >
+        <Play size={15} aria-hidden /> {dailyControl?.label ?? "Bắt đầu ngay"}
+      </Button>
+      <p role="status" className="text-body-sm text-muted-foreground">
+        {notice}
+      </p>
+    </section>
   );
 }
 

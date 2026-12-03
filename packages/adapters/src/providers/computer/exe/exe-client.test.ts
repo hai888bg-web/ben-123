@@ -108,7 +108,7 @@ describe("parseKey", () => {
 });
 
 describe("userAgent", () => {
-  it("names Rakazo and the commit it was built from", () => {
+  it("names HT-Group and the commit it was built from", () => {
     expect(userAgent("5f66c817a1b2c3d4e5f6")).toBe("rakazo/5f66c817a1b2");
     expect(userAgent("unknown")).toBe("rakazo");
     expect(userAgent("")).toBe("rakazo");

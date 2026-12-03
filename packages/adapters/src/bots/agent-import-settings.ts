@@ -35,7 +35,7 @@ import { isCatalogProviderBaseUrl, listPiCatalog } from "../runtime/pi/models/pi
 
 /**
  * Translates OpenClaw and Hermes settings (model, MCP servers, scheduled jobs, API keys)
- * into Rakazo's inputs. Mirrors what `hermes import-agent openclaw` and `openclaw migrate
+ * into HT-Group's inputs. Mirrors what `hermes import-agent openclaw` and `openclaw migrate
  * hermes` carry over, plus scheduled jobs, which those tools only archive.
  */
 
@@ -209,7 +209,7 @@ export function readBotExportImportSettings(
   return bot ? readGrokBotImportSettings(bot, triggers) : null;
 }
 
-/** A Rakazo bot's routines on schedules a save accepts; the others go to its chat. */
+/** A HT-Group bot's routines on schedules a save accepts; the others go to its chat. */
 function readRakazoBotImportSettings(
   exported: RakazoBotImport,
 ): AgentImportSettings & { keyValues: Map<string, string> } {
@@ -496,10 +496,10 @@ function mcpServer(
     : isRecord(entry.tools)
       ? entry.tools
       : {};
-  // Rakazo only lists allowed tools; dropping an exclusion would grant more than the source.
+  // HT-Group only lists allowed tools; dropping an exclusion would grant more than the source.
   if (Array.isArray(filter.exclude) && filter.exclude.length > 0) return null;
   const warnings: AgentImportWarning[] = [];
-  // An approved server gets all its tools in Rakazo, so a source tool limit would widen.
+  // An approved server gets all its tools in HT-Group, so a source tool limit would widen.
   if (Array.isArray(filter.include) && filter.include.length > 0) warnings.push("dropped_settings");
   // MCP credentials are never imported: headers and env stay blank; only their names show.
   const names = (record: unknown) => (isRecord(record) ? Object.keys(record) : []);
@@ -525,7 +525,7 @@ function mcpServer(
     const env: Record<string, string> = {};
     const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
     if (!stdioAllowed(text(entry.command))) warnings.unshift("unsupported_command");
-    // Rakazo runs servers on its computers: a working folder is dropped, local paths are absent.
+    // HT-Group runs servers on its computers: a working folder is dropped, local paths are absent.
     if (
       (entry.cwd !== undefined && entry.cwd !== "") ||
       [text(entry.command), ...args].some(isLocalPath)

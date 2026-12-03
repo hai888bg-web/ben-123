@@ -42,6 +42,11 @@ import {
   PRIVATE_MODEL_ENDPOINT_MESSAGE,
 } from "../../../models/endpoints/openai-compatible-url.js";
 import { declaredVisionModelIds, inputModalities } from "../../../models/model-modalities.js";
+import type { LocalAiGatewayTransport } from "../../../network/local-ai-gateway-fetch.js";
+import {
+  createLocalAiGatewayFetch,
+  resolveLocalAiGatewayTargetUrl,
+} from "../../../network/local-ai-gateway-fetch.js";
 import { releaseTransportWithBody } from "../../../network/local-service-endpoint.js";
 import type { ResolvedAddress, ResolveHostname } from "../../../network/network-address.js";
 import { createAddressCheckedLookup } from "../../../network/network-address.js";
@@ -208,14 +213,14 @@ function openAiCompatibleProvider(
   };
   return createProvider({
     id: OPENAI_COMPATIBLE_PROVIDER_ID,
-    name: "OpenAI-compatible",
+    name: "OpenAI-HT-Group",
     baseUrl: models[0]?.baseUrl ?? OPENAI_COMPAT_BASE,
     auth: {
       apiKey: {
-        name: "OpenAI-compatible server",
+        name: "OpenAI-HT-Group server",
         resolve: async () => ({
           auth: { apiKey: "local" },
-          source: "OpenAI-compatible endpoint",
+          source: "OpenAI-HT-Group endpoint",
         }),
       },
     },
@@ -671,7 +676,11 @@ type OpenAiCompatibleListInput = {
   headers?: Record<string, string>;
   apiProtocol?: ModelApiProtocol;
 };
-type OpenAiCompatibleListOptions = OpenAiCompatibleUrlPolicy & { catalogProbe?: boolean };
+type OpenAiCompatibleListOptions = OpenAiCompatibleUrlPolicy & {
+  catalogProbe?: boolean;
+  userId?: string;
+  localAiGateway?: LocalAiGatewayTransport;
+};
 
 export async function probeOpenAiCompatibleModels(
   input: OpenAiCompatibleListInput,
@@ -711,8 +720,11 @@ async function listOpenAiCompatibleModels(
     Object.keys(input.headers ?? {}).length > 0,
   );
   if (!details) await verifyOpenAiCompatibleApiKey(input, fetchImpl, signal);
+  const canUseGateway = Boolean(!fetchImpl && opts?.localAiGateway && opts?.userId);
+  const probeTimeoutMs =
+    canUseGateway && resolveLocalAiGatewayTargetUrl(baseUrl) !== null ? 15_000 : 5_000;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5_000);
+  const timeout = setTimeout(() => controller.abort(), probeTimeoutMs);
   const merged = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   try {
     const headers: Record<string, string> = { Accept: "application/json" };
@@ -724,7 +736,15 @@ async function listOpenAiCompatibleModels(
     } else if (input.apiKey?.trim()) {
       headers.Authorization = `Bearer ${input.apiKey.trim()}`;
     }
-    const safeFetch = createOpenAiCompatibleFetch(fetchImpl, undefined, {
+    const effectiveFetch =
+      !fetchImpl && opts?.localAiGateway && opts?.userId
+        ? createLocalAiGatewayFetch({
+            transport: opts.localAiGateway,
+            userId: opts.userId,
+            baseFetch: dispatcherFetch,
+          })
+        : fetchImpl;
+    const safeFetch = createOpenAiCompatibleFetch(effectiveFetch, undefined, {
       ...opts,
       headers: input.headers,
     });

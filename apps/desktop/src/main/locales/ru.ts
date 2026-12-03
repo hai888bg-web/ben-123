@@ -3,14 +3,14 @@ export const RU_MESSAGES: Record<string, string> = {
   "Check for Updates…": "Проверить обновления…",
   "Computer Access…": "Доступ к компьютеру…",
   "Revoke Local Computer Access": "Отозвать доступ к локальному компьютеру",
-  "Change Rakazo Server…": "Сменить сервер Rakazo…",
+  "Change HT-Group Server…": "Сменить сервер HT-Group…",
   "Switch Server": "Сменить сервер",
   "Add Server…": "Добавить сервер…",
   "Hide {name}": "Скрыть {name}",
   "Hide Others": "Скрыть остальные",
   "Show All": "Показать все",
   "Quick Ask": "Быстрый вопрос",
-  "Open Rakazo": "Открыть Rakazo",
+  "Open HT-Group": "Открыть HT-Group",
   "1 unread chat": "1 непрочитанный чат",
   "{count} unread chats": "Непрочитанных чатов: {count}",
   "Quit {name}": "Завершить {name}",
@@ -45,13 +45,13 @@ export const RU_MESSAGES: Record<string, string> = {
   "Checking for Updates…": "Проверка обновлений…",
   "Downloading Update…": "Загрузка обновления…",
   "Restart to Update…": "Перезапустить для обновления…",
-  "Downloading Rakazo {version}…": "Загрузка Rakazo {version}…",
-  "Rakazo {version} is ready to install.": "Rakazo {version} готов к установке.",
+  "Downloading HT-Group {version}…": "Загрузка HT-Group {version}…",
+  "HT-Group {version} is ready to install.": "HT-Group {version} готов к установке.",
   Restart: "Перезапустить",
   Later: "Позже",
   "Could not install the update.": "Не удалось установить обновление.",
   "Could not check for updates.": "Не удалось проверить обновления.",
-  "Rakazo is up to date.": "У вас последняя версия Rakazo.",
+  "HT-Group is up to date.": "У вас последняя версия HT-Group.",
   "Version {version}": "Версия {version}",
   "Automatic updates are turned off for this install.":
     "Автоматические обновления отключены для этой установки.",
@@ -59,12 +59,12 @@ export const RU_MESSAGES: Record<string, string> = {
     "Автоматические обновления работают только в установленной версии.",
   "No desktop releases are published for this build yet.":
     "Для этой сборки пока не опубликовано ни одной версии для компьютера.",
-  "Move Rakazo to Applications to install updates.":
-    "Переместите Rakazo в папку «Программы», чтобы устанавливать обновления.",
+  "Move HT-Group to Applications to install updates.":
+    "Переместите HT-Group в папку «Программы», чтобы устанавливать обновления.",
   "Free up disk space to install updates.":
     "Освободите место на диске, чтобы установить обновления.",
-  "This update could not be verified. Reinstall Rakazo from a trusted download.":
-    "Не удалось проверить это обновление. Переустановите Rakazo из надёжного источника.",
+  "This update could not be verified. Reinstall HT-Group from a trusted download.":
+    "Не удалось проверить это обновление. Переустановите HT-Group из надёжного источника.",
   "The update could not be completed. Try again later.":
     "Не удалось завершить обновление. Повторите попытку позже.",
   "Could not reach the update server.": "Не удалось связаться с сервером обновлений.",
@@ -83,13 +83,14 @@ export const RU_MESSAGES: Record<string, string> = {
     "Вход уже выполняется. Отмените его и повторите попытку.",
   "Could not open browser sign-in. Close other sign-in attempts and retry.":
     "Не удалось открыть вход в браузере. Закройте другие попытки входа и повторите.",
-  "Sign-in callback rejected. Return to Rakazo to retry.":
-    "Ответ на вход отклонён. Вернитесь в Rakazo, чтобы повторить попытку.",
-  "You can close this tab and return to Rakazo.": "Можно закрыть эту вкладку и вернуться в Rakazo.",
-  "Set up Rakazo": "Настройка Rakazo",
-  "Quit Rakazo": "Завершить Rakazo",
-  "Welcome to Rakazo": "Добро пожаловать в Rakazo",
-  "Choose where Rakazo runs.": "Выберите, где будет работать Rakazo.",
+  "Sign-in callback rejected. Return to HT-Group to retry.":
+    "Ответ на вход отклонён. Вернитесь в HT-Group, чтобы повторить попытку.",
+  "You can close this tab and return to HT-Group.":
+    "Можно закрыть эту вкладку и вернуться в HT-Group.",
+  "Set up HT-Group": "Настройка HT-Group",
+  "Quit HT-Group": "Завершить HT-Group",
+  "Welcome to HT-Group": "Добро пожаловать в HT-Group",
+  "Choose where HT-Group runs.": "Выберите, где будет работать HT-Group.",
   Instance: "Экземпляр",
   "This computer": "Этот компьютер",
   "Existing instance": "Существующий экземпляр",
@@ -102,15 +103,15 @@ export const RU_MESSAGES: Record<string, string> = {
   Continue: "Продолжить",
   Retry: "Повторить",
   "Getting ready…": "Подготовка…",
-  "Downloading Rakazo…": "Загрузка Rakazo…",
-  "Starting Rakazo…": "Запуск Rakazo…",
+  "Downloading HT-Group…": "Загрузка HT-Group…",
+  "Starting HT-Group…": "Запуск HT-Group…",
   "Almost ready…": "Почти готово…",
-  "Rakazo is ready.": "Rakazo готов.",
+  "HT-Group is ready.": "HT-Group готов.",
   "{size} downloaded": "Загружено {size}",
   "{done} of {total}": "{done} из {total}",
   "Connecting…": "Подключение…",
   "Checking…": "Проверка…",
-  "Rakazo answered at {url}.": "Rakazo ответил по адресу {url}.",
+  "HT-Group answered at {url}.": "HT-Group ответил по адресу {url}.",
   "Enter a server address first.": "Сначала введите адрес сервера.",
   "Could not save that address.": "Не удалось сохранить этот адрес.",
   "Could not save that address. Try again.": "Не удалось сохранить этот адрес. Повторите попытку.",
@@ -121,18 +122,18 @@ export const RU_MESSAGES: Record<string, string> = {
   "Could not run the connection check. Try again.":
     "Не удалось проверить подключение. Повторите попытку.",
   "Setup bridge unavailable.": "Мост настройки недоступен.",
-  "Setup could not start. Quit Rakazo and try again.":
-    "Не удалось начать настройку. Завершите Rakazo и повторите попытку.",
+  "Setup could not start. Quit HT-Group and try again.":
+    "Не удалось начать настройку. Завершите HT-Group и повторите попытку.",
   "Enter a server address.": "Введите адрес сервера.",
   "Enter a valid http:// or https:// address.":
     "Введите действительный адрес http:// или https://.",
   "Enter a valid server address. Public servers require HTTPS; a new local instance must use localhost.":
     "Введите действительный адрес сервера. Публичным серверам нужен HTTPS; новый локальный экземпляр должен использовать localhost.",
   "Invalid custom headers": "Недопустимые пользовательские заголовки",
-  "That address redirects elsewhere. Enter the final Rakazo server address.":
-    "Этот адрес перенаправляет в другое место. Введите конечный адрес сервера Rakazo.",
-  "That address did not respond like a Rakazo server.":
-    "Этот адрес ответил не так, как сервер Rakazo.",
+  "That address redirects elsewhere. Enter the final HT-Group server address.":
+    "Этот адрес перенаправляет в другое место. Введите конечный адрес сервера HT-Group.",
+  "That address did not respond like a HT-Group server.":
+    "Этот адрес ответил не так, как сервер HT-Group.",
   "The server answered with HTTP {status}.": "Сервер ответил с кодом HTTP {status}.",
   "Timed out reaching that address.": "Истекло время ожидания ответа по этому адресу.",
   "Nothing is listening at that address yet.": "По этому адресу пока ничего не отвечает.",
@@ -157,8 +158,8 @@ export const RU_MESSAGES: Record<string, string> = {
     "Не удалось сохранить настройку. Предыдущий экземпляр восстановлен.",
   "Connected, but could not save setup for the next launch. Try Continue again.":
     "Подключение установлено, но настройку не удалось сохранить для следующего запуска. Нажмите «Продолжить» ещё раз.",
-  "The app-managed Rakazo services are not ready. Retry setup.":
-    "Службы Rakazo, которыми управляет приложение, не готовы. Повторите настройку.",
+  "The app-managed HT-Group services are not ready. Retry setup.":
+    "Службы HT-Group, которыми управляет приложение, не готовы. Повторите настройку.",
   "Docker is installed, but Docker Compose is missing. Install Docker Desktop or the docker-compose-plugin.":
     "Docker установлен, но Docker Compose отсутствует. Установите Docker Desktop или docker-compose-plugin.",
   "Could not check Docker Compose. Check the output below, then retry.":
@@ -179,10 +180,10 @@ export const RU_MESSAGES: Record<string, string> = {
     "Docker перестал отвечать. Запустите Docker и повторите попытку.",
   "Docker Compose is missing. Install Docker Desktop or the docker-compose-plugin, then retry.":
     "Docker Compose отсутствует. Установите Docker Desktop или docker-compose-plugin и повторите попытку.",
-  "Downloading Rakazo images failed. Check the output below, then retry.":
-    "Не удалось загрузить образы Rakazo. Посмотрите вывод ниже и повторите попытку.",
-  "Rakazo services did not start. Check the output below, then retry.":
-    "Службы Rakazo не запустились. Посмотрите вывод ниже и повторите попытку.",
+  "Downloading HT-Group images failed. Check the output below, then retry.":
+    "Не удалось загрузить образы HT-Group. Посмотрите вывод ниже и повторите попытку.",
+  "HT-Group services did not start. Check the output below, then retry.":
+    "Службы HT-Group не запустились. Посмотрите вывод ниже и повторите попытку.",
   "The stack started but the web app did not answer. Retry, and check the output below.":
     "Стек запущен, но веб-приложение не ответило. Повторите попытку и посмотрите вывод ниже.",
   "Could not prepare the local stack. Retry.":
@@ -206,15 +207,15 @@ export const RU_MESSAGES: Record<string, string> = {
   "Chat Details": "Сведения о чате",
   Help: "Справка",
   "Keyboard Shortcuts": "Сочетания клавиш",
-  "Downloading Rakazo failed. Check the internet connection, then retry.":
-    "Не удалось загрузить Rakazo. Проверьте подключение к интернету и повторите попытку.",
+  "Downloading HT-Group failed. Check the internet connection, then retry.":
+    "Не удалось загрузить HT-Group. Проверьте подключение к интернету и повторите попытку.",
   "Could not move your data from Docker. Check the output below, then retry.":
     "Не удалось перенести данные из Docker. Посмотрите вывод ниже и повторите попытку.",
   "The computer runtime already running is too old. Update or quit it, then retry.":
     "Уже запущенная среда выполнения компьютеров слишком старая. Обновите или закройте её, затем повторите попытку.",
-  "Your Rakazo data is in a different computer runtime. Quit the one running, then retry.":
-    "Ваши данные Rakazo находятся в другой среде выполнения компьютеров. Закройте запущенную среду, затем повторите попытку.",
-  "Run Rakazo without Docker?": "Запускать Rakazo без Docker?",
+  "Your HT-Group data is in a different computer runtime. Quit the one running, then retry.":
+    "Ваши данные HT-Group находятся в другой среде выполнения компьютеров. Закройте запущенную среду, затем повторите попытку.",
+  "Run HT-Group without Docker?": "Запускать HT-Group без Docker?",
   "Your bots and data move over. Docker is stopped, not removed.":
     "Ваши боты и данные будут перенесены. Docker будет остановлен, но не удалён.",
   Move: "Перенести",
@@ -223,12 +224,12 @@ export const RU_MESSAGES: Record<string, string> = {
   "Your data stays on this computer.": "Ваши данные остаются на этом компьютере.",
   "Connect to a server you or your team already run.":
     "Подключитесь к серверу, который уже работает у вас или вашей команды.",
-  "Rakazo needs Docker Desktop to run on this computer.":
-    "Чтобы Rakazo работал на этом компьютере, нужен Docker Desktop.",
-  "Rakazo needs Docker to run on this computer.":
-    "Чтобы Rakazo работал на этом компьютере, нужен Docker.",
-  "Docker Desktop is a free app that runs Rakazo in the background. Install it and open it once.":
-    "Docker Desktop — бесплатное приложение, которое запускает Rakazo в фоне. Установите и один раз откройте его.",
+  "HT-Group needs Docker Desktop to run on this computer.":
+    "Чтобы HT-Group работал на этом компьютере, нужен Docker Desktop.",
+  "HT-Group needs Docker to run on this computer.":
+    "Чтобы HT-Group работал на этом компьютере, нужен Docker.",
+  "Docker Desktop is a free app that runs HT-Group in the background. Install it and open it once.":
+    "Docker Desktop — бесплатное приложение, которое запускает HT-Group в фоне. Установите и один раз откройте его.",
   "Install Docker Engine and start it.": "Установите Docker Engine и запустите его.",
   "Download Docker Desktop": "Скачать Docker Desktop",
   "Install Docker": "Установить Docker",
@@ -237,19 +238,19 @@ export const RU_MESSAGES: Record<string, string> = {
   "Starting {app}…": "Запуск {app}…",
   "Docker is installed but not running. Start the Docker service to continue.":
     "Docker установлен, но не запущен. Запустите службу Docker, чтобы продолжить.",
-  "Rakazo stopped unexpectedly.": "Rakazo неожиданно остановился.",
+  "HT-Group stopped unexpectedly.": "HT-Group неожиданно остановился.",
   Reload: "Перезагрузить",
   "Mac app control": "Управление приложениями Mac",
   "Set up Mac app control": "Настройка управления приложениями Mac",
-  "Commands already work. To use apps, allow Accessibility and Screen Recording for Rakazo in System Settings, then restart Rakazo.":
-    "Команды уже работают. Чтобы использовать приложения, разрешите Rakazo доступ к Универсальному доступу и Записи экрана в Системных настройках, затем перезапустите Rakazo.",
+  "Commands already work. To use apps, allow Accessibility and Screen Recording for HT-Group in System Settings, then restart HT-Group.":
+    "Команды уже работают. Чтобы использовать приложения, разрешите HT-Group доступ к Универсальному доступу и Записи экрана в Системных настройках, затем перезапустите HT-Group.",
   "Open System Settings": "Открыть Системные настройки",
-  "Restart Rakazo": "Перезапустить Rakazo",
+  "Restart HT-Group": "Перезапустить HT-Group",
   "Not Now": "Не сейчас",
-  "Restart Rakazo to finish setup": "Перезапустите Rakazo, чтобы завершить настройку",
+  "Restart HT-Group to finish setup": "Перезапустите HT-Group, чтобы завершить настройку",
   // Page apps
   "Keep on Top": "Поверх всех окон",
-  "Open in Rakazo": "Открыть в Rakazo",
+  "Open in HT-Group": "Открыть в HT-Group",
   "Uninstall…": "Удалить…",
   "Uninstall {name}?": "Удалить {name}?",
   Uninstall: "Удалить",

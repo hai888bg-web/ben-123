@@ -27,12 +27,22 @@ export const COMPATIBLE_ENDPOINT_PRESETS: CompatibleEndpointPreset[] = [
     apiProtocol: "responses",
   },
   { id: "deepinfra", name: "DeepInfra", baseUrl: "https://api.deepinfra.com/v1/openai" },
+  {
+    id: "ai-gateway",
+    name: "Tổng đài AI (AI Gateway)",
+    baseUrl: "",
+    editableBaseUrl: true,
+  },
 ];
 
 const BUILT_IN_PUBLIC_MODEL_HOSTS = presetHosts(COMPATIBLE_ENDPOINT_PRESETS);
 
 function presetHosts(presets: CompatibleEndpointPreset[]): ReadonlySet<string> {
-  return new Set(presets.map((preset) => normalizeHost(new URL(preset.baseUrl).hostname)));
+  return new Set(
+    presets
+      .filter((preset) => preset.baseUrl.startsWith("https://"))
+      .map((preset) => normalizeHost(new URL(preset.baseUrl).hostname)),
+  );
 }
 
 /**

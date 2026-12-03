@@ -113,9 +113,11 @@ describe("AppleContainerSandboxProvider", () => {
       "create",
       name,
     ]);
-    expect(calls.find((call) => call.argv[0] === "run")!.argv).toEqual(
-      fake.provider.runArgs(name, "bot-a"),
-    );
+    const runArgv = calls.find((call) => call.argv[0] === "run")!.argv;
+    const publishIndex = runArgv.indexOf("--publish");
+    const screenPort = Number(runArgv[publishIndex + 1]!.split(":")[1]);
+    expect(screenPort).toBeGreaterThanOrEqual(1024);
+    expect(runArgv).toEqual(fake.provider.runArgs(name, "bot-a", screenPort));
     const [apply, verify] = firewallCalls(calls);
     expect(apply!.argv).toEqual([
       "exec",
@@ -123,6 +125,8 @@ describe("AppleContainerSandboxProvider", () => {
       "0",
       "--gid",
       "0",
+      "--workdir",
+      "/",
       "--interactive",
       name,
       "nft",

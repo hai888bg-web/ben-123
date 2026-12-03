@@ -23,14 +23,17 @@ import {
   Plus,
   ScrollText,
   Settings,
+  ShieldCheck,
   Smartphone,
   SquareKanban,
   UserPlus,
   UserRound,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useSidebarUpdate } from "../../../components/DesktopUpdates";
 import { IconTooltip } from "../../../components/IconTooltip";
+import { IS_ADMIN_EDITION } from "../../../lib/enterprise/edition";
 import type { Organization } from "../../../lib/spaces/organizations";
 
 type Props = {
@@ -123,224 +126,248 @@ export function SidebarFooter({
     return () => observer.disconnect();
   }, [mini]);
   return (
-    <div
-      data-testid="sidebar-footer"
-      className={`flex shrink-0 items-center bg-transparent ${mini ? "flex-col gap-2 px-1 py-2" : "gap-3 ps-5 pe-2.5 py-3"}`}
-    >
-      <Popover open={open} onOpenChange={onOpenChange}>
-        <PopoverTrigger
-          data-testid="user-menu-trigger"
-          aria-label={t`Account menu for ${name}`}
-          className="grid size-9.5 shrink-0 place-items-center overflow-hidden rounded-full bg-secondary text-body font-semibold text-secondary-foreground outline-none hover:ring-2 hover:ring-foreground/15 focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {image && failedImage !== image ? (
-            <img
-              src={image}
-              alt=""
-              className="size-full object-cover"
-              onError={() => setFailedImage(image)}
-            />
-          ) : initials ? (
-            initials
-          ) : (
-            <UserRound size={18} aria-hidden="true" />
-          )}
-        </PopoverTrigger>
-        {open ? (
-          <PopoverContent
-            side="top"
-            sideOffset={8}
-            align="start"
-            className="max-h-(--available-height) w-[295px] max-w-[calc(100vw-69px)] gap-0 overflow-y-auto p-1 *:shrink-0 data-closed:animate-none"
-          >
-            <div
-              data-testid="account-menu-header"
-              className="mb-1 min-w-0 border-b border-border px-2.5 py-2.5"
-            >
-              <p className="truncate text-body font-medium">{name}</p>
-              {email && email !== name ? (
-                <p className="truncate text-label text-muted-foreground">{email}</p>
-              ) : null}
-            </div>
-            <OrganizationRow
-              organizations={organizations}
-              activeOrganizationId={activeOrganizationId}
-              onSwitch={onSwitchOrganization}
-              onCreate={onCreateOrganization}
-            />
-            {mini ? (
-              <Button
-                variant="ghost"
-                size="lg"
-                className="w-full justify-start gap-2.5 font-normal"
-                onClick={onIntegrations}
-              >
-                <Plug className="text-muted-foreground" strokeWidth={1.75} />
-                <Trans>Connect apps</Trans>
-              </Button>
-            ) : null}
-            {usage ? (
-              <Button
-                variant="ghost"
-                size="lg"
-                className="w-full justify-start gap-2.5 font-normal"
-                onClick={onUsage}
-              >
-                <Gauge className="text-muted-foreground" strokeWidth={1.75} />
-                <Trans>Usage</Trans>
-                <span className="ms-auto text-body-sm tabular-nums text-muted-foreground">
-                  {usage}
-                </span>
-              </Button>
-            ) : null}
-            <Button
-              variant="ghost"
-              size="lg"
-              className="w-full justify-start gap-2.5 font-normal"
-              aria-label={t`Settings`}
-              onClick={onSettings}
-            >
-              <Settings className="text-muted-foreground" strokeWidth={1.75} />
-              <Trans>Settings</Trans>
-            </Button>
-            <Button
-              variant="ghost"
-              size="lg"
-              className="w-full justify-start gap-2.5 font-normal"
-              onClick={onSkills}
-            >
-              <ScrollText className="text-muted-foreground" strokeWidth={1.75} />
-              <Trans>Skills</Trans>
-            </Button>
-            <Button
-              variant="ghost"
-              size="lg"
-              className="w-full justify-start gap-2.5 font-normal"
-              onClick={onArtifacts}
-            >
-              <FolderOpen className="text-muted-foreground" strokeWidth={1.75} />
-              <Trans>Artifacts</Trans>
-            </Button>
-            {onSharedPages ? (
-              <Button
-                variant="ghost"
-                size="lg"
-                className="w-full justify-start gap-2.5 font-normal"
-                onClick={onSharedPages}
-              >
-                <BookOpen className="text-muted-foreground" strokeWidth={1.75} />
-                <Trans>Pages shared with you</Trans>
-              </Button>
-            ) : null}
-            {/* From md up the rail opens the Board, so only the phone drawer lists it here. */}
-            {onBoard ? (
-              <Button
-                variant="ghost"
-                size="lg"
-                className="w-full justify-start gap-2.5 font-normal md:hidden"
-                onClick={onBoard}
-              >
-                <SquareKanban className="text-muted-foreground" strokeWidth={1.75} />
-                <Trans>Board</Trans>
-              </Button>
-            ) : null}
-            {links.map((link) => (
-              <Button
-                key={link.id}
-                variant="ghost"
-                size="lg"
-                className="w-full justify-start gap-2.5 font-normal"
-                onClick={() => onLink?.(link)}
-              >
-                <Link2 className="text-muted-foreground" strokeWidth={1.75} />
-                {link.label}
-              </Button>
-            ))}
-            <div className="my-1 border-t border-border" />
-            <a
-              className={`${buttonVariants({ variant: "ghost", size: "lg" })} w-full justify-start gap-2.5 font-normal`}
-              href={
-                /Android/i.test(navigator.userAgent) ? ANDROID_APP_STORE_URL : IOS_APP_STORE_URL
-              }
-              target="_blank"
-              rel="noreferrer"
-            >
-              <Smartphone className="text-muted-foreground" strokeWidth={1.75} />
-              <Trans>Get the mobile app</Trans>
-            </a>
-            {onInvite ? (
-              <Button
-                variant="ghost"
-                size="lg"
-                className="w-full justify-start gap-2.5 font-normal"
-                onClick={onInvite}
-              >
-                <UserPlus className="text-muted-foreground" strokeWidth={1.75} />
-                <Trans>Invite friends</Trans>
-              </Button>
-            ) : null}
-            <a
-              className={`${buttonVariants({ variant: "ghost", size: "lg" })} w-full justify-start gap-2.5 font-normal`}
-              href="https://github.com/elie222/rakazo/blob/main/docs/self-host.md"
-              target="_blank"
-              rel="noreferrer"
-            >
-              <BookOpen className="text-muted-foreground" strokeWidth={1.75} />
-              <Trans>Docs</Trans>
-            </a>
-            <div className="my-1 border-t border-border" />
-            <Button
-              variant="ghost"
-              size="lg"
-              className="w-full justify-start gap-2.5 font-normal"
-              disabled={signingOut}
-              onClick={onLogOut}
-            >
-              <LogOut className="text-muted-foreground" strokeWidth={1.75} />
-              <Trans>Log out</Trans>
-            </Button>
-            {logOutError ? (
-              <p role="alert" className="px-2.5 pt-1 pb-2 text-body-sm text-destructive">
-                {logOutError}
-              </p>
-            ) : null}
-          </PopoverContent>
-        ) : null}
-      </Popover>
-      {!mini ? (
-        <Button
-          variant="secondary"
-          ref={pillRef}
-          onClick={onIntegrations}
-          size="lg"
-          className="min-w-0 flex-1 justify-between"
-        >
-          <span ref={labelRef} className="flex min-w-0 items-center gap-2">
-            <Plug className="text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
-            <span className="truncate">
-              <Trans>Connect apps</Trans>
-            </span>
-          </span>
-          <AppMarkStack
-            marks={logos.slice(0, markCount)}
-            // The secondary button's surface, at rest and on hover.
-            ringClassName="ring-secondary group-hover/button:ring-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)]"
-          />
-        </Button>
-      ) : null}
-      {update.available ? (
-        <IconTooltip label={t`Install update`}>
+    <div className="flex shrink-0 flex-col bg-transparent">
+      {IS_ADMIN_EDITION && !mini ? (
+        <div className="px-5 pt-2">
           <Button
-            size="icon-lg"
-            className="rounded-full"
-            aria-label={t`Install update`}
-            disabled={update.busy}
-            onClick={update.install}
+            variant="outline"
+            size="lg"
+            className="w-full justify-start gap-2.5 border-primary/30 bg-primary/10 font-medium text-primary hover:bg-primary/15"
+            render={<Link to="/admin/employees" />}
           >
-            <Download aria-hidden="true" />
+            <ShieldCheck className="size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span className="truncate">Quản trị Nhân viên</span>
           </Button>
-        </IconTooltip>
+        </div>
       ) : null}
+      <div
+        data-testid="sidebar-footer"
+        className={`flex shrink-0 items-center bg-transparent ${mini ? "flex-col gap-2 px-1 py-2" : "gap-3 ps-5 pe-2.5 py-3"}`}
+      >
+        <Popover open={open} onOpenChange={onOpenChange}>
+          <PopoverTrigger
+            data-testid="user-menu-trigger"
+            aria-label={t`Account menu for ${name}`}
+            className="grid size-9.5 shrink-0 place-items-center overflow-hidden rounded-full bg-secondary text-body font-semibold text-secondary-foreground outline-none hover:ring-2 hover:ring-foreground/15 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {image && failedImage !== image ? (
+              <img
+                src={image}
+                alt=""
+                className="size-full object-cover"
+                onError={() => setFailedImage(image)}
+              />
+            ) : initials ? (
+              initials
+            ) : (
+              <UserRound size={18} aria-hidden="true" />
+            )}
+          </PopoverTrigger>
+          {open ? (
+            <PopoverContent
+              side="top"
+              sideOffset={8}
+              align="start"
+              className="max-h-(--available-height) w-[295px] max-w-[calc(100vw-69px)] gap-0 overflow-y-auto p-1 *:shrink-0 data-closed:animate-none"
+            >
+              <div
+                data-testid="account-menu-header"
+                className="mb-1 min-w-0 border-b border-border px-2.5 py-2.5"
+              >
+                <p className="truncate text-body font-medium">{name}</p>
+                {email && email !== name ? (
+                  <p className="truncate text-label text-muted-foreground">{email}</p>
+                ) : null}
+              </div>
+              <OrganizationRow
+                organizations={organizations}
+                activeOrganizationId={activeOrganizationId}
+                onSwitch={onSwitchOrganization}
+                onCreate={onCreateOrganization}
+              />
+              {IS_ADMIN_EDITION ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-medium text-primary"
+                  onClick={() => onOpenChange(false)}
+                  render={<Link to="/admin/employees" />}
+                >
+                  <ShieldCheck className="text-primary" strokeWidth={1.75} />
+                  <span>Quản trị Nhân viên</span>
+                </Button>
+              ) : null}
+              {mini ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-normal"
+                  onClick={onIntegrations}
+                >
+                  <Plug className="text-muted-foreground" strokeWidth={1.75} />
+                  <Trans>Connect apps</Trans>
+                </Button>
+              ) : null}
+              {usage ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-normal"
+                  onClick={onUsage}
+                >
+                  <Gauge className="text-muted-foreground" strokeWidth={1.75} />
+                  <Trans>Usage</Trans>
+                  <span className="ms-auto text-body-sm tabular-nums text-muted-foreground">
+                    {usage}
+                  </span>
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="lg"
+                className="w-full justify-start gap-2.5 font-normal"
+                aria-label={t`Settings`}
+                onClick={onSettings}
+              >
+                <Settings className="text-muted-foreground" strokeWidth={1.75} />
+                <Trans>Settings</Trans>
+              </Button>
+              {IS_ADMIN_EDITION ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-normal"
+                  onClick={onSkills}
+                >
+                  <ScrollText className="text-muted-foreground" strokeWidth={1.75} />
+                  <Trans>Skills</Trans>
+                </Button>
+              ) : null}
+              {IS_ADMIN_EDITION ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-normal"
+                  onClick={onArtifacts}
+                >
+                  <FolderOpen className="text-muted-foreground" strokeWidth={1.75} />
+                  <Trans>Artifacts</Trans>
+                </Button>
+              ) : null}
+              {onSharedPages ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-normal"
+                  onClick={onSharedPages}
+                >
+                  <BookOpen className="text-muted-foreground" strokeWidth={1.75} />
+                  <Trans>Pages shared with you</Trans>
+                </Button>
+              ) : null}
+              {/* From md up the rail opens the Board, so only the phone drawer lists it here. */}
+              {onBoard ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-normal md:hidden"
+                  onClick={onBoard}
+                >
+                  <SquareKanban className="text-muted-foreground" strokeWidth={1.75} />
+                  <Trans>Board</Trans>
+                </Button>
+              ) : null}
+              {links.map((link) => (
+                <Button
+                  key={link.id}
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-normal"
+                  onClick={() => onLink?.(link)}
+                >
+                  <Link2 className="text-muted-foreground" strokeWidth={1.75} />
+                  {link.label}
+                </Button>
+              ))}
+              <div className="my-1 border-t border-border" />
+              {IS_ADMIN_EDITION ? (
+                <a
+                  className={`${buttonVariants({ variant: "ghost", size: "lg" })} w-full justify-start gap-2.5 font-normal`}
+                  href={
+                    /Android/i.test(navigator.userAgent) ? ANDROID_APP_STORE_URL : IOS_APP_STORE_URL
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Smartphone className="text-muted-foreground" strokeWidth={1.75} />
+                  <Trans>Get the mobile app</Trans>
+                </a>
+              ) : null}
+              {onInvite ? (
+                <Button
+                  variant="ghost"
+                  size="lg"
+                  className="w-full justify-start gap-2.5 font-normal"
+                  onClick={onInvite}
+                >
+                  <UserPlus className="text-muted-foreground" strokeWidth={1.75} />
+                  <Trans>Invite friends</Trans>
+                </Button>
+              ) : null}
+              <div className="my-1 border-t border-border" />
+              <Button
+                variant="ghost"
+                size="lg"
+                className="w-full justify-start gap-2.5 font-normal"
+                disabled={signingOut}
+                onClick={onLogOut}
+              >
+                <LogOut className="text-muted-foreground" strokeWidth={1.75} />
+                <Trans>Log out</Trans>
+              </Button>
+              {logOutError ? (
+                <p role="alert" className="px-2.5 pt-1 pb-2 text-body-sm text-destructive">
+                  {logOutError}
+                </p>
+              ) : null}
+            </PopoverContent>
+          ) : null}
+        </Popover>
+        {!mini ? (
+          <Button
+            variant="secondary"
+            ref={pillRef}
+            onClick={onIntegrations}
+            size="lg"
+            className="min-w-0 flex-1 justify-between"
+          >
+            <span ref={labelRef} className="flex min-w-0 items-center gap-2">
+              <Plug className="text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">
+                <Trans>Connect apps</Trans>
+              </span>
+            </span>
+            <AppMarkStack
+              marks={logos.slice(0, markCount)}
+              // The secondary button's surface, at rest and on hover.
+              ringClassName="ring-secondary group-hover/button:ring-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)]"
+            />
+          </Button>
+        ) : null}
+        {update.available ? (
+          <IconTooltip label={t`Install update`}>
+            <Button
+              size="icon-lg"
+              className="rounded-full"
+              aria-label={t`Install update`}
+              disabled={update.busy}
+              onClick={update.install}
+            >
+              <Download aria-hidden="true" />
+            </Button>
+          </IconTooltip>
+        ) : null}
+      </div>
     </div>
   );
 }

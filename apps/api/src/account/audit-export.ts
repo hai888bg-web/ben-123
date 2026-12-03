@@ -3,6 +3,7 @@ import { AuditEventFilterSchema } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { auditLogAccess, auditLogScope, exportAuditEvents, recordAuditEvent } from "@rakazo/db";
 import type { Hono } from "hono";
+import { checkEnterpriseExportImportAccess } from "./account-export.js";
 
 /**
  * `GET /api/audit-events/export`: the organization's audit log as JSON Lines, newest first. A
@@ -16,6 +17,10 @@ export function mountAuditExportRoute(
     const headers = { "cache-control": "no-store" };
     const actor = await deps.sessionActor(c.req.raw);
     if (!actor) return c.text("Unauthorized", 401, headers);
+    const denial = await checkEnterpriseExportImportAccess(deps.prisma, actor.userId);
+    if (denial) {
+      return c.json({ error: denial.message, code: denial.code }, denial.status, headers);
+    }
     const access = await auditLogAccess(deps.prisma, actor);
     if (!access) return c.text("Forbidden", 403, headers);
     const parsed = AuditEventFilterSchema.safeParse(c.req.query());

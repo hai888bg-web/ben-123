@@ -5,7 +5,7 @@ import { DEFAULT_LOCALE, isLocale, localeHomePath } from "../i18n/locales";
 import { localizedHref } from "../i18n/translations";
 import type { Locale } from "../i18n/locales";
 import { BRAND_KIT_PATH, WORDMARK_SVG_PATH } from "../brand";
-import { APP_URL, GITHUB_URL } from "../site";
+import { APP_URL } from "../site";
 import Logo from "./Logo.astro";
 
 type Props = {
@@ -72,17 +72,6 @@ function isCurrent(href: string): boolean {
   </div>
   <div class="site-header__right">
     <slot />
-    <a
-      class="star-pill"
-      href={GITHUB_URL}
-      target="_blank"
-      rel="noopener"
-      aria-label={copy.github}
-      data-attr="header-github"
-    >
-      <span aria-hidden="true">★</span>
-      <span>{starsLabel}</span>
-    </a>
     <div class="site-header__cta">
       <a class="button button--primary button--small" href={APP_URL}>
         {copy.getStarted}
@@ -108,7 +97,6 @@ function isCurrent(href: string): boolean {
             </a>
           ))
         }
-        <a href={GITHUB_URL} target="_blank" rel="noopener" data-attr="menu-github">{copy.github}</a>
       </nav>
     </details>
   </div>

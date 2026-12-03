@@ -1190,7 +1190,7 @@ describe("reading a chosen folder", () => {
   });
 });
 
-describe("a Rakazo bot's export", () => {
+describe("a HT-Group bot's export", () => {
   const exported = {
     version: 1,
     exportedAt: "2026-11-20T09:00:00.000Z",
@@ -1249,7 +1249,7 @@ describe("a Rakazo bot's export", () => {
     );
   });
 
-  it("refuses versioned JSON without a Rakazo export manifest", () => {
+  it("refuses versioned JSON without a HT-Group export manifest", () => {
     expect(() => readRakazoBotExport('{"version":2}')).toThrow("not_export");
   });
 

@@ -350,8 +350,8 @@ export function createPageAppInstaller(options: {
   }
 
   /**
-   * Makes each installed app again from this Rakazo when it was made from another version, so
-   * apps get Rakazo's fixes. An app that is running is left for the next start.
+   * Makes each installed app again from this HT-Group when it was made from another version, so
+   * apps get HT-Group's fixes. An app that is running is left for the next start.
    */
   async function refresh() {
     await exclusive(async () => {

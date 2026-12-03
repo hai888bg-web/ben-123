@@ -27,6 +27,17 @@ export const routinesRpc = {
       .input(z.object({ botIds: z.array(Id).min(1).max(ROUTINE_MENTION_BATCH_MAX) }))
       .output(z.array(z.object({ botId: Id, routines: z.array(RoutineSchema) }))),
     list: oc.input(botId).output(z.array(RoutineSchema)),
+    // Read-only, scoped to the owner-managed HT-GROUP daily start button.
+    dailyStatus: oc.input(z.object({ routineId: Id })).output(
+      z.object({
+        state: z.enum(["UNKNOWN", "READY", "STARTING", "RUNNING", "BLOCKED", "COMPLETE", "RETRY"]),
+        total: z.number().int().nonnegative(),
+        completed: z.number().int().nonnegative(),
+        active: z.number().int().nonnegative(),
+        blocked: z.number().int().nonnegative(),
+        reason: z.string(),
+      }),
+    ),
     history: oc
       .input(
         z.object({

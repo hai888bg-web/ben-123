@@ -4,10 +4,10 @@ import type { ExedevClient as Sdk, VM } from "@exedev/sdk";
 import { deadlineSignal } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging";
 
-/** Lifetime of the API tokens Rakazo signs with an SSH key; a fresh one is signed before it ends. */
+/** Lifetime of the API tokens HT-Group signs with an SSH key; a fresh one is signed before it ends. */
 const SIGNED_TOKEN_MS = 60 * 60_000;
 const SIGNED_TOKEN_RENEW_MS = 5 * 60_000;
-/** The commands Rakazo runs: the ones a key for it needs. */
+/** The commands HT-Group runs: the ones a key for it needs. */
 const COMMANDS = ["new", "ls", "ssh", "rm"];
 /**
  * With an API token, exe.dev issues each VM's token, adding a key to the account each time: one

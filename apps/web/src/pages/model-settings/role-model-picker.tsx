@@ -20,7 +20,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModelCatalogEntry } from "../../lib/models/model-auth";
 
 /** `baseUrl` presets an OpenAI-compatible server, such as a hosted preset. */
-export type ConnectableProvider = { id: string; name: string; baseUrl?: string };
+export type ConnectableProvider = {
+  id: string;
+  name: string;
+  baseUrl?: string;
+  presetId?: string;
+};
 
 /** A model on one connection; `providerName` is that connection's name. */
 export type RoleModelOption = ModelCatalogEntry & {
@@ -116,7 +121,9 @@ export function RoleModelPicker({
   const values = [
     ...(defaultOption && !needle ? ["default"] : []),
     ...groups.flatMap(([, entries]) => entries.map(optionValue)),
-    ...matchingProviders.map((provider) => `connect:${provider.id}:${provider.baseUrl ?? ""}`),
+    ...matchingProviders.map(
+      (provider) => `connect:${provider.presetId ?? provider.id}:${provider.baseUrl ?? ""}`,
+    ),
   ];
   // The model in use is the row with the same connection or credit offering; no connection
   // matches only a row with none, so an included model never marks someone's own connection.
@@ -253,8 +260,8 @@ export function RoleModelPicker({
               <CommandGroup>
                 {matchingProviders.map((provider) => (
                   <CommandItem
-                    key={`${provider.id}:${provider.baseUrl ?? ""}`}
-                    value={`connect:${provider.id}:${provider.baseUrl ?? ""}`}
+                    key={`${provider.presetId ?? provider.id}:${provider.baseUrl ?? ""}`}
+                    value={`connect:${provider.presetId ?? provider.id}:${provider.baseUrl ?? ""}`}
                     onSelect={() => {
                       close();
                       onConnect(provider);

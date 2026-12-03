@@ -9,18 +9,21 @@ import {
   HOST_COMPUTER_MAX_BYTES,
   hostComputerRequest,
 } from "../../computers/host/host-computer-protocol.js";
-import type { UserDeviceRevokeReason } from "../../computers/host/user-device-protocol.js";
+import type {
+  UserDeviceDisconnectMode,
+  UserDeviceRevokeReason,
+} from "../../computers/host/user-device-protocol.js";
 import { userDeviceRevokeReason } from "../../computers/host/user-device-protocol.js";
 
 /** Internal API endpoints other processes forward to. Not under /api, so the public proxy never routes them. */
 export const USER_DEVICE_FORWARD_PATH = "/internal/user-devices/request";
 export const USER_DEVICE_DISCONNECT_PATH = "/internal/user-devices/disconnect";
 export const USER_DEVICE_OFFLINE_MESSAGE =
-  "Your computer is not connected. Open the Rakazo desktop app.";
+  "Your computer is not connected. Open the HT-Group desktop app.";
 export const DISCONNECTED_MESSAGE = "Your computer disconnected. Check the result before retrying.";
 export const MAX_MESSAGE_BYTES = HOST_COMPUTER_MAX_BYTES + 64 * 1024;
 const FORWARD_FAILED_MESSAGE =
-  "Rakazo could not reach your computer. Check the result before retrying.";
+  "HT-Group could not reach your computer. Check the result before retrying.";
 
 export class UserDeviceOfflineError extends Error {
   constructor(message = USER_DEVICE_OFFLINE_MESSAGE, options?: ErrorOptions) {
@@ -104,6 +107,7 @@ export interface UserDeviceRoute {
 export const userDeviceDisconnectBody = z.object({
   deviceId: z.string().min(1).max(64),
   reason: userDeviceRevokeReason.optional(),
+  mode: z.enum(["revoked", "suspended"]).optional(),
 });
 
 export const userDeviceForwardBody = z.object({
@@ -147,11 +151,12 @@ export class DesktopDeviceForwarder {
     address: string,
     deviceId: string,
     reason?: UserDeviceRevokeReason,
+    mode?: UserDeviceDisconnectMode,
   ): Promise<void> {
     await this.post(
       address,
       USER_DEVICE_DISCONNECT_PATH,
-      { deviceId, reason },
+      { deviceId, reason, ...(mode ? { mode } : {}) },
       AbortSignal.timeout(5_000),
     )
       .then((response) => response.body?.cancel())

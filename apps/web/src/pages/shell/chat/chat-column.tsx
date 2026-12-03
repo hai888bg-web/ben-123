@@ -1,6 +1,7 @@
 import type { ReactNode, RefObject } from "react";
 import { useRef, useState } from "react";
 import { CallReturnBar } from "../../../components/call/CallCard";
+import { IS_EMPLOYEE_EDITION } from "../../../lib/enterprise/edition";
 import { AttachmentPlaybackPausedContext } from "../../../lib/pages/attachment-playback-context";
 import { FileDropZoneContext } from "../composer/use-composer-file-drop";
 import { ChatFindBar } from "./chat-find-bar";
@@ -35,6 +36,7 @@ export function ChatColumn({
     <main
       ref={setDropZone}
       data-space-switch="main"
+      data-employee-chat={IS_EMPLOYEE_EDITION || undefined}
       aria-hidden={drawerOpen || undefined}
       inert={drawerOpen || covered}
       className="relative isolate flex min-w-0 flex-1 flex-col bg-background"

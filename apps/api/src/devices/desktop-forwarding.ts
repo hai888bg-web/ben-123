@@ -14,7 +14,7 @@ const FORWARD_BODY_MAX_BYTES = 13 * 1024 * 1024;
 /** Private, inter-process routes. They authenticate the forwarding server, not an end-user session. */
 export function mountUserDeviceForwardingRoutes(
   app: Hono,
-  deps: { forwardSecret: string; hub: Pick<UserDeviceHub, "stream" | "disconnect"> },
+  deps: { forwardSecret: string; hub: Pick<UserDeviceHub, "stream" | "disconnect" | "suspend"> },
 ) {
   app.post(USER_DEVICE_FORWARD_PATH, async (c) => {
     if (!validUserDeviceForwardSecret(deps.forwardSecret, c.req.header("authorization")))
@@ -33,7 +33,8 @@ export function mountUserDeviceForwardingRoutes(
     const body = await readBoundedBody(c.req.raw, 1024);
     const input = userDeviceDisconnectBody.safeParse(parseJson(body ?? ""));
     if (!input.success) return c.json({ error: "Invalid request" }, 400);
-    deps.hub.disconnect(input.data.deviceId, input.data.reason);
+    if (input.data.mode === "suspended") deps.hub.suspend(input.data.deviceId);
+    else deps.hub.disconnect(input.data.deviceId, input.data.reason);
     return c.body(null, 204);
   });
 }

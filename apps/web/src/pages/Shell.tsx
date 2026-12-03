@@ -753,6 +753,9 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
             onOpenNavigation={() => setMobileSidebarOpen(true)}
             onTogglePanel={toggleChatPanel}
             onCall={openCall}
+            onNewChat={
+              active ? () => dialogs.setClearTarget({ kind: "bot", chat: active }) : undefined
+            }
           />
         }
         composer={

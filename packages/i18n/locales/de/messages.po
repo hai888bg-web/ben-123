@@ -999,8 +999,8 @@ msgid "A sandbox limits access to your computer for added security. Using {hostL
 msgstr "Eine Sandbox beschränkt für mehr Sicherheit den Zugriff auf deinen Computer. Mit {hostLabel} können Bots mit deinen lokalen Dateien und Tools arbeiten."
 
 #: apps/mobile/app/paywall.tsx
-msgid "A subscription is required to use Rakazo."
-msgstr "Für die Nutzung von Rakazo ist ein Abonnement erforderlich."
+msgid "A subscription is required to use HT-Group."
+msgstr "Für die Nutzung von HT-Group ist ein Abonnement erforderlich."
 
 #: apps/mobile/lib/bots/bot-template-copy.ts
 #: apps/web/src/components/bot-templates/bot-template-copy.ts
@@ -1527,8 +1527,8 @@ msgid "Allow once"
 msgstr "Einmal erlauben"
 
 #: apps/web/src/lib/calls/dictation.ts
-msgid "Allow Rakazo to use Speech Recognition and the microphone in System Settings."
-msgstr "Erlaube Rakazo in den Systemeinstellungen, die Spracherkennung und das Mikrofon zu verwenden."
+msgid "Allow HT-Group to use Speech Recognition and the microphone in System Settings."
+msgstr "Erlaube HT-Group in den Systemeinstellungen, die Spracherkennung und das Mikrofon zu verwenden."
 
 #: apps/mobile/lib/calls/call-session.ts
 #: apps/mobile/lib/composer/composer-dictation.ts
@@ -2854,8 +2854,8 @@ msgstr "Ordner wählen"
 
 #: apps/web/src/components/billing/CreditChoice.tsx
 #: apps/web/src/components/billing/SubscriptionGate.tsx
-msgid "Choose how to use Rakazo"
-msgstr "Wähle, wie du Rakazo nutzen möchtest"
+msgid "Choose how to use HT-Group"
+msgstr "Wähle, wie du HT-Group nutzen möchtest"
 
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 msgid "Choose your {home} folder, or a backup of it."
@@ -3363,8 +3363,8 @@ msgstr "Deine KI verbinden"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/run-error.ts
-msgid "Connect your own API key in Models or choose Rakazo credits in Billing."
-msgstr "Verbinde deinen eigenen API-Schlüssel unter Modelle oder wähle Rakazo-Guthaben unter Abrechnung."
+msgid "Connect your own API key in Models or choose HT-Group credits in Billing."
+msgstr "Verbinde deinen eigenen API-Schlüssel unter Modelle oder wähle HT-Group-Guthaben unter Abrechnung."
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/plugin-catalog.ts
@@ -5942,8 +5942,8 @@ msgid "Ends {day}"
 msgstr "Endet am {day}"
 
 #: apps/web/src/pages/shell/composer/github-star-prompt.tsx
-msgid "Enjoying Rakazo?"
-msgstr "Gefällt dir Rakazo?"
+msgid "Enjoying HT-Group?"
+msgstr "Gefällt dir HT-Group?"
 
 #: packages/i18n/src/user-error.ts
 msgid "Enter a password"
@@ -6756,8 +6756,8 @@ msgstr "Woran man den Erfolg erkennt"
 
 #: apps/mobile/app/(settings)/signup-survey.tsx
 #: apps/web/src/components/account/SignupSurvey.tsx
-msgid "How will you use Rakazo?"
-msgstr "Wie wirst du Rakazo nutzen?"
+msgid "How will you use HT-Group?"
+msgstr "Wie wirst du HT-Group nutzen?"
 
 #: apps/mobile/components/models/compatible-endpoint-form.tsx
 msgid "http://127.0.0.1:8000/v1"
@@ -6893,8 +6893,8 @@ msgid "In use"
 msgstr "Aktiv"
 
 #: apps/mobile/app/(settings)/model-connection.tsx
-msgid "In your browser, sign in and paste this code when asked. Then return to Rakazo."
-msgstr "Melde dich im Browser an und füge diesen Code ein, wenn du danach gefragt wirst. Kehre dann zu Rakazo zurück."
+msgid "In your browser, sign in and paste this code when asked. Then return to HT-Group."
+msgstr "Melde dich im Browser an und füge diesen Code ein, wenn du danach gefragt wirst. Kehre dann zu HT-Group zurück."
 
 #: apps/web/src/pages/settings/BillingSettingsPanel.tsx
 msgid "Inactive"
@@ -8702,8 +8702,8 @@ msgid "Not in {organizationName}. They'll only see this Space."
 msgstr "Nicht in {organizationName}. Sieht nur diesen Space."
 
 #: apps/web/src/pages/shell/bots/import-status.ts
-msgid "Not in Rakazo's catalog"
-msgstr "Nicht im Katalog von Rakazo"
+msgid "Not in HT-Group's catalog"
+msgstr "Nicht im Katalog von HT-Group"
 
 #: apps/mobile/app/(settings)/integrations.tsx
 #: apps/web/src/pages/plugins/plugin-browse.tsx
@@ -8731,8 +8731,8 @@ msgid "Not on an HTTPS site"
 msgstr "Keine HTTPS-Website"
 
 #: apps/web/src/pages/plugins/source-form.tsx
-msgid "Not reviewed by Rakazo. Only add it if you trust this address."
-msgstr "Nicht von Rakazo geprüft. Füge sie nur hinzu, wenn du dieser Adresse vertraust."
+msgid "Not reviewed by HT-Group. Only add it if you trust this address."
+msgstr "Nicht von HT-Group geprüft. Füge sie nur hinzu, wenn du dieser Adresse vertraust."
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/vault.ts
@@ -8757,12 +8757,12 @@ msgstr "Nicht gesendet. Zum Wiederholen tippen"
 
 #: apps/web/src/pages/shell/bots/agent-import-plan.tsx
 #: apps/web/src/pages/shell/bots/import-status.ts
-msgid "Not supported in Rakazo"
-msgstr "In Rakazo nicht unterstützt"
+msgid "Not supported in HT-Group"
+msgstr "In HT-Group nicht unterstützt"
 
 #: apps/web/src/pages/shell/bots/agent-import-plan.tsx
-msgid "Not used by Rakazo"
-msgstr "Wird von Rakazo nicht verwendet"
+msgid "Not used by HT-Group"
+msgstr "Wird von HT-Group nicht verwendet"
 
 #. js-lingui-explicit-id
 #: packages/i18n/src/plugin-catalog.ts
@@ -9027,8 +9027,8 @@ msgstr "Foto {0} von {1} öffnen"
 #: apps/web/src/pages/auth/JoinOrganization.tsx
 #: apps/web/src/pages/auth/Redeem.tsx
 #: apps/web/src/pages/SharedPage.tsx
-msgid "Open Rakazo"
-msgstr "Rakazo öffnen"
+msgid "Open HT-Group"
+msgstr "HT-Group öffnen"
 
 #: apps/web/src/components/models/SubscriptionSignInSteps.tsx
 msgid "Open settings"
@@ -9765,27 +9765,27 @@ msgstr "Auswahl zitieren"
 #: apps/web/src/pages/settings/AccountSettingsOverlay.tsx
 #: apps/web/src/pages/shell/bots/agent-import.tsx
 #: apps/web/src/pages/shell/bots/avatar-studio-popover.tsx
-msgid "Rakazo"
-msgstr "Rakazo"
+msgid "HT-Group"
+msgstr "HT-Group"
 
 #: apps/mobile/app/(settings)/billing.tsx
 #: apps/mobile/components/models/model-role-settings.tsx
 #: apps/web/src/pages/model-settings/ModelRoleSettings.tsx
 #: apps/web/src/pages/onboarding/use-onboarding-model.ts
-msgid "Rakazo credits"
-msgstr "Rakazo-Guthaben"
+msgid "HT-Group credits"
+msgstr "HT-Group-Guthaben"
 
 #: apps/mobile/lib/billing/self-hosted-support.ts
-msgid "Rakazo is free to self-host. If you'd like to support it, subscribers can email support@rakazo.com for help."
-msgstr "Rakazo kann kostenlos selbst gehostet werden. Wenn du es unterstützen möchtest, erhalten Abonnenten Hilfe unter support@rakazo.com."
+msgid "HT-Group is free to self-host. If you'd like to support it, subscribers can email support@rakazo.com for help."
+msgstr "HT-Group kann kostenlos selbst gehostet werden. Wenn du es unterstützen möchtest, erhalten Abonnenten Hilfe unter support@rakazo.com."
 
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
-msgid "rakazo-shared and IDs starting with bot- are reserved for Rakazo."
-msgstr "rakazo-shared und IDs, die mit bot- beginnen, sind für Rakazo reserviert."
+msgid "rakazo-shared and IDs starting with bot- are reserved for HT-Group."
+msgstr "rakazo-shared und IDs, die mit bot- beginnen, sind für HT-Group reserviert."
 
 #: apps/mobile/app/(settings)/account.tsx
-msgid "Rate Rakazo"
-msgstr "Rakazo bewerten"
+msgid "Rate HT-Group"
+msgstr "HT-Group bewerten"
 
 #: apps/mobile/components/thread/message-row.tsx
 #: apps/web/src/pages/shell/chat/message-hover-actions.tsx
@@ -9848,7 +9848,7 @@ msgid "Recall from banks"
 msgstr "Aus Speichern abrufen"
 
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
-msgid "Recall from this peer; save to Rakazo’s own peers."
+msgid "Recall from this peer; save to HT-Group’s own peers."
 msgstr "Aus diesem Peer abrufen; in Rakazos eigenen Peers speichern."
 
 #: apps/web/src/components/models/ProviderSettingsForm.tsx
@@ -10598,8 +10598,8 @@ msgstr "Zurück zur Übersicht"
 
 #: apps/web/src/pages/integrations/ConnectionCallback.tsx
 #: apps/web/src/pages/integrations/McpOAuthCallback.tsx
-msgid "Return to Rakazo"
-msgstr "Zurück zu Rakazo"
+msgid "Return to HT-Group"
+msgstr "Zurück zu HT-Group"
 
 #. placeholder {0}: bot.name
 #: apps/web/src/pages/shell/bots/bot-export-picker.tsx
@@ -11581,8 +11581,8 @@ msgstr "Erneut bei {0} anmelden"
 
 #: apps/mobile/app/sign-in.tsx
 #: apps/web/src/pages/auth/Auth.tsx
-msgid "Sign in to Rakazo"
-msgstr "Bei Rakazo anmelden"
+msgid "Sign in to HT-Group"
+msgstr "Bei HT-Group anmelden"
 
 #: apps/web/src/components/computers/ComputerDeviceSettings.tsx
 msgid "Sign in to the desktop app on a computer to let your bots use it."
@@ -11612,8 +11612,8 @@ msgid "Sign up"
 msgstr "Registrieren"
 
 #: apps/mobile/app/sign-in.tsx
-msgid "Sign up for Rakazo"
-msgstr "Bei Rakazo registrieren"
+msgid "Sign up for HT-Group"
+msgstr "Bei HT-Group registrieren"
 
 #: apps/web/src/pages/settings/OrganizationVaultSettings.tsx
 msgid "Sign-in button label"
@@ -11978,8 +11978,8 @@ msgid "Start the connection from your MCP client."
 msgstr "Starte die Verbindung über deinen MCP-Client."
 
 #: apps/mobile/app/paywall.tsx
-msgid "Start using Rakazo"
-msgstr "Mit Rakazo loslegen"
+msgid "Start using HT-Group"
+msgstr "Mit HT-Group loslegen"
 
 #: apps/mobile/app/(settings)/billing.tsx
 #: apps/web/src/components/billing/ModelCredits.tsx
@@ -12149,8 +12149,8 @@ msgstr "Support für 25 $ / Monat"
 
 #: apps/mobile/app/(settings)/account.tsx
 #: apps/mobile/lib/billing/self-hosted-support.ts
-msgid "Support Rakazo"
-msgstr "Rakazo unterstützen"
+msgid "Support HT-Group"
+msgstr "HT-Group unterstützen"
 
 #: apps/mobile/app/(settings)/model-settings.tsx
 #: apps/web/src/pages/model-settings/model-settings-panel.tsx
@@ -12288,12 +12288,12 @@ msgid "Test connection"
 msgstr "Verbindung testen"
 
 #: apps/web/src/components/billing/CreditChoice.tsx
-msgid "Thanks for being an early user. Running Rakazo in the cloud has real costs, so it's now paid. It's still free if you <0>self-host</0>."
-msgstr "Danke, dass du von Anfang an dabei bist. Rakazo in der Cloud zu betreiben kostet echtes Geld, daher ist es jetzt kostenpflichtig. Wenn du es <0>selbst hostest</0>, bleibt es kostenlos."
+msgid "Thanks for being an early user. Running HT-Group in the cloud has real costs, so it's now paid. It's still free if you <0>self-host</0>."
+msgstr "Danke, dass du von Anfang an dabei bist. HT-Group in der Cloud zu betreiben kostet echtes Geld, daher ist es jetzt kostenpflichtig. Wenn du es <0>selbst hostest</0>, bleibt es kostenlos."
 
 #: apps/mobile/app/paywall.tsx
-msgid "Thanks for being an early user. Running Rakazo in the cloud has real costs, so it's now paid. It's still free if you self-host."
-msgstr "Danke, dass du von Anfang an dabei bist. Rakazo in der Cloud zu betreiben kostet echtes Geld, daher ist es jetzt kostenpflichtig. Wenn du es selbst hostest, bleibt es kostenlos."
+msgid "Thanks for being an early user. Running HT-Group in the cloud has real costs, so it's now paid. It's still free if you self-host."
+msgstr "Danke, dass du von Anfang an dabei bist. HT-Group in der Cloud zu betreiben kostet echtes Geld, daher ist es jetzt kostenpflichtig. Wenn du es selbst hostest, bleibt es kostenlos."
 
 #: apps/mobile/components/bots/bot-email.tsx
 #: apps/web/src/components/BotEmailAddressField.tsx
@@ -12305,16 +12305,16 @@ msgid "That doesn’t look like a URL"
 msgstr "Das sieht nicht nach einer URL aus"
 
 #: apps/web/src/lib/bots/agent-import-errors.ts
-msgid "That isn't a bot export from Rakazo."
-msgstr "Das ist kein Bot-Export aus Rakazo."
+msgid "That isn't a bot export from HT-Group."
+msgstr "Das ist kein Bot-Export aus HT-Group."
 
 #: apps/web/src/lib/bots/agent-import-errors.ts
 msgid "That isn't a Grok Bot export. Paste the Bot's whole reply."
 msgstr "Das ist kein Grok-Bot-Export. Füge die vollständige Antwort des Bots ein."
 
 #: apps/mobile/lib/api/endpoint.ts
-msgid "That URL did not look like a Rakazo server"
-msgstr "Diese URL sieht nicht nach einem Rakazo-Server aus"
+msgid "That URL did not look like a HT-Group server"
+msgstr "Diese URL sieht nicht nach einem HT-Group-Server aus"
 
 #: apps/mobile/lib/api/endpoint.ts
 msgid "That URL is missing a host"
@@ -12468,8 +12468,8 @@ msgstr "Das Anmeldetoken ist abgelaufen oder wurde widerrufen. Verbinde diesen M
 
 #: apps/mobile/app/meeting-transcript.tsx
 #: apps/web/src/pages/shell/meetings/meeting-transcript.tsx
-msgid "The transcript will be removed from Rakazo."
-msgstr "Das Transkript wird aus Rakazo entfernt."
+msgid "The transcript will be removed from HT-Group."
+msgstr "Das Transkript wird aus HT-Group entfernt."
 
 #: apps/mobile/app/(settings)/billing.tsx
 #: apps/web/src/components/billing/ModelCredits.tsx
@@ -12645,8 +12645,8 @@ msgid "This email already has an account. Sign in the way you did before, then l
 msgstr "Für diese E-Mail-Adresse gibt es bereits ein Konto. Melde dich so an wie zuvor und verknüpfe dann diese Anmeldemethode in den Einstellungen."
 
 #: apps/web/src/lib/bots/agent-import-errors.ts
-msgid "This export is newer than Rakazo can read. Update Rakazo and try again."
-msgstr "Dieser Export ist neuer, als Rakazo lesen kann. Aktualisiere Rakazo und versuche es erneut."
+msgid "This export is newer than HT-Group can read. Update HT-Group and try again."
+msgstr "Dieser Export ist neuer, als HT-Group lesen kann. Aktualisiere HT-Group und versuche es erneut."
 
 #: apps/web/src/lib/bots/agent-import-errors.ts
 msgid "This export is too large to import."
@@ -12806,8 +12806,8 @@ msgid "This server did not request browser authorization."
 msgstr "Dieser Server hat keine Browserautorisierung angefordert."
 
 #: apps/web/src/pages/routines/routine-editor/mcp-event-fields.tsx
-msgid "This server has no events Rakazo can watch"
-msgstr "Dieser Server hat keine Ereignisse, die Rakazo beobachten kann"
+msgid "This server has no events HT-Group can watch"
+msgstr "Dieser Server hat keine Ereignisse, die HT-Group beobachten kann"
 
 #: apps/web/src/pages/integrations/McpServersOverlay.tsx
 msgid "This server is already connected. Disconnect it first to authorize again."
@@ -12834,8 +12834,8 @@ msgstr "Dieser Space hat einen eigenen Tresor. Seine Bots speichern und nutzen E
 
 #: apps/mobile/app/(settings)/model-connection.tsx
 #: apps/web/src/pages/model-settings/connection-controls.tsx
-msgid "This subscription sign-in is not available in Rakazo yet. Use a deployment credential or choose another provider."
-msgstr "Diese Abonnementanmeldung ist in Rakazo noch nicht verfügbar. Verwende Zugangsdaten der Bereitstellung oder wähle einen anderen Anbieter."
+msgid "This subscription sign-in is not available in HT-Group yet. Use a deployment credential or choose another provider."
+msgstr "Diese Abonnementanmeldung ist in HT-Group noch nicht verfügbar. Verwende Zugangsdaten der Bereitstellung oder wähle einen anderen Anbieter."
 
 #: apps/mobile/app/(settings)/bot-template.tsx
 msgid "This template is no longer available."
@@ -13321,8 +13321,8 @@ msgid "Update progress"
 msgstr "Update-Fortschritt"
 
 #: apps/web/src/lib/integrations/meeting-calendar-connect.ts
-msgid "Update Rakazo to connect your calendar from the desktop app."
-msgstr "Aktualisiere Rakazo, um deinen Kalender über die Desktop-App zu verbinden."
+msgid "Update HT-Group to connect your calendar from the desktop app."
+msgstr "Aktualisiere HT-Group, um deinen Kalender über die Desktop-App zu verbinden."
 
 #: apps/mobile/lib/api/client-update.ts
 #: apps/web/src/lib/platform/client-update.ts
@@ -13502,8 +13502,8 @@ msgstr "Verwende „Geschützte Eingabe“ für Passwörter."
 
 #: apps/mobile/app/(settings)/billing.tsx
 #: apps/web/src/components/billing/ModelCredits.tsx
-msgid "Use Rakazo credits"
-msgstr "Rakazo-Guthaben verwenden"
+msgid "Use HT-Group credits"
+msgstr "HT-Group-Guthaben verwenden"
 
 #: apps/mobile/components/settings/space-bots-model.tsx
 msgid "Use space default"
@@ -13781,8 +13781,8 @@ msgstr "Willkommen zurück"
 #: apps/mobile/app/(settings)/_layout.tsx
 #: apps/mobile/app/sign-in.tsx
 #: apps/web/src/components/account/SignupSurvey.tsx
-msgid "Welcome to Rakazo"
-msgstr "Willkommen bei Rakazo"
+msgid "Welcome to HT-Group"
+msgstr "Willkommen bei HT-Group"
 
 #: apps/web/src/pages/shell/create-delete-dialogs.tsx
 msgid "What about its memories?"
@@ -13794,8 +13794,8 @@ msgstr "Was darf dieser Space nutzen?"
 
 #: apps/mobile/app/(settings)/signup-survey.tsx
 #: apps/web/src/components/account/SignupSurvey.tsx
-msgid "What do you most want Rakazo to help with?"
-msgstr "Wobei soll Rakazo dir am meisten helfen?"
+msgid "What do you most want HT-Group to help with?"
+msgstr "Wobei soll HT-Group dir am meisten helfen?"
 
 #: apps/web/src/pages/shell/chat/message-cards.tsx
 msgid "What do you want me on first?"

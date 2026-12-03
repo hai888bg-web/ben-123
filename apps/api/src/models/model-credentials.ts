@@ -521,7 +521,12 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
               saved,
               preset ? deps.modelConnectionFetch : undefined,
               signal,
-              { allowPrivate: options.allowPrivateEndpoint, catalogProbe: preset !== undefined },
+              {
+                allowPrivate: options.allowPrivateEndpoint,
+                catalogProbe: preset !== undefined,
+                userId: actor.userId,
+                ...(deps.localAiGateway ? { localAiGateway: deps.localAiGateway } : {}),
+              },
             ),
           );
           if (listedModels)

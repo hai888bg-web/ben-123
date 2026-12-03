@@ -235,7 +235,7 @@ export function modelsRoutes(ctx: RouterContext) {
         if (input.expectedUserId && input.expectedUserId !== context.actor.userId)
           throw new ORPCError("FORBIDDEN");
         const target = await modelRoleTarget(deps.prisma, context.actor, input.scope);
-        return mediaModelsView(deps.prisma, target);
+        return mediaModelsView(deps.prisma, target, deps.secrets);
       }),
       setMedia: authed.models.setMedia.handler(async ({ context, input }) => {
         if (input.expectedUserId && input.expectedUserId !== context.actor.userId)
@@ -247,8 +247,13 @@ export function modelsRoutes(ctx: RouterContext) {
           { userId: actor.userId, spaceId: actor.spaceId, scope },
           role,
           { credentialId, modelId },
+          deps.secrets,
         );
-        return mediaModelsView(deps.prisma, await modelRoleTarget(deps.prisma, actor, scope));
+        return mediaModelsView(
+          deps.prisma,
+          await modelRoleTarget(deps.prisma, actor, scope),
+          deps.secrets,
+        );
       }),
       backups: authed.models.backups.handler(async ({ context }) =>
         (await appliedModelRole(deps.prisma, context.actor, "main")).backups.map(
@@ -359,7 +364,12 @@ export function modelsRoutes(ctx: RouterContext) {
               { ...input, apiKey, headers },
               preset ? deps.modelConnectionFetch : undefined,
               context.signal,
-              { allowPrivate: mayUsePrivateEndpoint(deps), catalogProbe: preset !== undefined },
+              {
+                allowPrivate: mayUsePrivateEndpoint(deps),
+                catalogProbe: preset !== undefined,
+                userId: context.actor.userId,
+                ...(deps.localAiGateway ? { localAiGateway: deps.localAiGateway } : {}),
+              },
             );
             return { models };
           } catch (error) {

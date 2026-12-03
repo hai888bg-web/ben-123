@@ -3,9 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { builtinAgentTools } from "./builtin.tool-definition.js";
 import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.prompt.js";
 import {
+  grantedAgentSkillRecords,
   listAgentSkillRecords,
   skillCreateFromTool,
   skillDeleteFromTool,
+  skillReadForBot,
   skillReadFromTool,
   skillUpdateFromTool,
 } from "./skill-tools.js";
@@ -168,6 +170,65 @@ describe("skill tools", () => {
 
   beforeEach(() => {
     prisma = makePrisma();
+  });
+
+  it("keeps only the skills a bot was granted, and always the built-in ones", async () => {
+    const prisma = makePrisma([
+      { id: "granted", name: "Granted skill", description: "x", content: "A", ...owner },
+      { id: "other", name: "Other skill", description: "y", content: "B", ...owner },
+    ]);
+    const records = await listAgentSkillRecords(prisma as never, owner);
+    (prisma as unknown as Record<string, unknown>).botSkillGrant = {
+      findMany: vi.fn(async () => [{ skillId: "granted" }]),
+    };
+    const filtered = await grantedAgentSkillRecords(
+      prisma as never,
+      { ...owner, botId: "huy" },
+      records,
+    );
+    expect(filtered.filter((skill) => skill.name === "Granted skill")).toHaveLength(1);
+    expect(filtered.some((skill) => skill.name === "Other skill")).toBe(false);
+    expect(filtered.some((skill) => skill.id.startsWith("builtin:"))).toBe(true);
+  });
+
+  it("reads a skill and its reference file for the granted bot and answers absent otherwise", async () => {
+    const prisma = makePrisma([
+      {
+        id: "bc",
+        name: "bodycam-htgroup",
+        description: "Bodycam",
+        content: "SKILL V3",
+        source: "user",
+        files: { "references/handoff.md": "HANDOFF V3" },
+        ...owner,
+      },
+    ]);
+    const extra = prisma as unknown as Record<string, unknown>;
+    extra.bot = {
+      findFirst: vi.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id })),
+    };
+    extra.botSkillGrant = {
+      findFirst: vi.fn(async ({ where }: { where: { botId: string } }) =>
+        where.botId === "huy" ? { id: "grant-1" } : null,
+      ),
+    };
+    const asHuy = { ...owner, botId: "huy" };
+    expect(
+      await skillReadForBot(prisma as never, asHuy, { name: "bodycam-htgroup" }),
+    ).toMatchObject({ content: "SKILL V3", files: ["references/handoff.md"] });
+    expect(
+      await skillReadForBot(prisma as never, asHuy, {
+        name: "bodycam-htgroup",
+        file: "references/handoff.md",
+      }),
+    ).toMatchObject({ content: "HANDOFF V3" });
+    expect(
+      await skillReadForBot(
+        prisma as never,
+        { ...owner, botId: "duy" },
+        { name: "bodycam-htgroup" },
+      ),
+    ).toEqual({ error: "Skill not found." });
   });
 
   it("creates a personal skill with the same name as an organization skill", async () => {

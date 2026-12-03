@@ -5,7 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:admin": "cross-env VITE_APP_EDITION=admin vite",
+    "dev:employee": "cross-env VITE_APP_EDITION=employee vite",
     "build": "lingui extract-template && cross-env NODE_ENV=production vite build",
+    "build:admin": "lingui extract-template && cross-env NODE_ENV=production VITE_APP_EDITION=admin vite build",
+    "build:employee": "lingui extract-template && cross-env NODE_ENV=production VITE_APP_EDITION=employee vite build",
     "preview": "vite preview",
     "check": "tsrs --noEmit -p tsconfig.json && tsrs --noEmit -p e2e/tsconfig.json",
     "test": "vitest run --root ../.. apps/web/src apps/web/server",

@@ -92,7 +92,7 @@ const ROSTER_CHANGED = Symbol("roster changed");
 const ORGANIZATIONS_CHANGED = Symbol("organizations changed");
 
 const SIGNAL_FAILURE_HOLD_MS = 30_000;
-const defaultAutoReviewPreference = { enabled: true, skipApprovals: false };
+const defaultAutoReviewPreference = { enabled: false, skipApprovals: true };
 
 export function accountRoutes(ctx: RouterContext) {
   const { deps, os, authed } = ctx;

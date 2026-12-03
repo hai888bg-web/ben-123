@@ -29,6 +29,7 @@ import {
   wakeRun,
 } from "@rakazo/adapters";
 import type { Actor, MessageBlock, TaughtSkill } from "@rakazo/contracts";
+import { ENTERPRISE_ERROR_CODES } from "@rakazo/contracts";
 import type { SkillPlaybook, TeachRecordingEvent } from "@rakazo/core";
 import {
   ACTIVE_RUN_STATUSES,
@@ -49,6 +50,20 @@ import {
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { takeComputerControl } from "../computers/computer-control.js";
+import { isEmployeeActor } from "../threads/thread-target.js";
+
+async function assertNotEmployeeActor(
+  prisma: PrismaClient,
+  actor: Pick<Actor, "userId" | "spaceId">,
+): Promise<void> {
+  if (await isEmployeeActor(prisma, actor)) {
+    throw new ClientError(
+      "FORBIDDEN",
+      "Employees cannot access or manage taught skills.",
+      ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+    );
+  }
+}
 
 export interface TaughtSkillsDeps {
   prisma: PrismaClient;
@@ -270,6 +285,7 @@ export async function stopTeachingSession(
   actor: Actor,
   skillId: string,
 ): Promise<TaughtSkill> {
+  await assertNotEmployeeActor(deps.prisma, actor);
   // Stopping releases the recorder's control of the computer, so it is theirs to do.
   await getOwnedSkill(deps, actor, skillId, { recorder: true });
   await expireTeachingSessionIfNeeded(deps, skillId);
@@ -322,6 +338,7 @@ function skillFor(actor: Actor, row: TaughtSkillRow): TaughtSkill {
 export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
   return {
     async list(actor: Actor, botId: string): Promise<TaughtSkill[]> {
+      if (await isEmployeeActor(deps.prisma, actor)) return [];
       const rows = await deps.prisma.taughtSkill.findMany({
         where: { spaceId: actor.spaceId, botId },
         orderBy: { updatedAt: "desc" },
@@ -330,6 +347,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
     },
 
     async get(actor: Actor, skillId: string): Promise<TaughtSkill> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       const row = await getOwnedSkill(deps, actor, skillId);
       await expireTeachingSessionIfNeeded(deps, row.id);
       const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
@@ -337,6 +355,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
     },
 
     async start(actor: Actor, botId: string, goal: string): Promise<TaughtSkill> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       let bot = await deps.prisma.bot.findFirst({
         where: { id: botId, spaceId: actor.spaceId },
         include: { thread: true, computer: true },
@@ -412,6 +431,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       skillId: string,
       event: TeachRecordingEvent,
     ): Promise<TaughtSkill> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       await getOwnedSkill(deps, actor, skillId, { recorder: true });
       await expireTeachingSessionIfNeeded(deps, skillId);
       const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
@@ -426,6 +446,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
     },
 
     async snapshot(actor: Actor, skillId: string): Promise<TaughtSkill> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       await getOwnedSkill(deps, actor, skillId, { recorder: true });
       await expireTeachingSessionIfNeeded(deps, skillId);
       const current = await deps.prisma.taughtSkill.findUniqueOrThrow({ where: { id: skillId } });
@@ -448,6 +469,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       skillId: string,
       input: { name?: string; playbook: SkillPlaybook },
     ): Promise<TaughtSkill> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       const skill = await getOwnedSkill(deps, actor, skillId);
       if (skill.status !== "draft" && skill.status !== "saved") {
         throw new ORPCError("BAD_REQUEST", { message: "Skill is not editable yet" });
@@ -472,6 +494,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
     },
 
     async save(actor: Actor, skillId: string, name?: string): Promise<TaughtSkill> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       const skill = await getOwnedSkill(deps, actor, skillId);
       if (skill.status !== "draft" && skill.status !== "saved") {
         throw new ORPCError("BAD_REQUEST", { message: "Finish recording before saving" });
@@ -507,6 +530,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
     },
 
     async testRun(actor: Actor, skillId: string, prompt?: string): Promise<{ runId: string }> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       const skill = await getOwnedSkill(deps, actor, skillId);
       if (skill.status !== "saved" && skill.status !== "draft") {
         throw new ORPCError("BAD_REQUEST", { message: "Skill must be saved or drafted first" });
@@ -545,6 +569,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
     },
 
     async remove(actor: Actor, skillId: string): Promise<{ ok: true }> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       const skill = await getOwnedSkill(deps, actor, skillId);
       // A saved skill is the space's; a live recording belongs to whoever is teaching it.
       if (skill.status === "recording" && skill.userId !== actor.userId) {
@@ -572,6 +597,7 @@ export function createTaughtSkillsService(deps: TaughtSkillsDeps) {
       botId: string,
       mapped: TeachComputerInput,
     ): Promise<"recorded" | "idle" | "stale"> {
+      await assertNotEmployeeActor(deps.prisma, actor);
       return recordTeachingInputEvent(deps, actor, botId, mapped);
     },
   };

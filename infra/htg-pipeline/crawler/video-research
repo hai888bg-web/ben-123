@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Bounded public metadata reader. Media download is never performed."""
+import os
+import argparse
+import datetime
+import json
+import re
+import subprocess
+import sys
+from urllib.parse import urlparse, parse_qs
+from pathlib import Path
+
+VID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+HANDLE = re.compile(r"^@[A-Za-z0-9_.-]{1,100}$")
+CHANNEL = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
+
+def canonical_channel(value):
+    if HANDLE.fullmatch(value):
+        return "https://www.youtube.com/" + value + "/videos"
+    p = urlparse(value)
+    if p.scheme != "https" or p.netloc not in ("www.youtube.com", "youtube.com", "m.youtube.com") or p.query or p.fragment:
+        raise ValueError("INVALID_PUBLIC_CHANNEL")
+    parts = p.path.strip("/").split("/")
+    if parts[0].startswith("@") and HANDLE.fullmatch(parts[0]) and parts[1:] in ([], ["videos"]):
+        return "https://www.youtube.com/" + parts[0] + "/videos"
+    if len(parts) in (2,3) and parts[0] == "channel" and CHANNEL.fullmatch(parts[1]) and parts[2:] in ([],["videos"]):
+        return "https://www.youtube.com/channel/" + parts[1] + "/videos"
+    raise ValueError("INVALID_PUBLIC_CHANNEL")
+
+def canonical_video(value):
+    if VID.fullmatch(value):
+        return "https://www.youtube.com/watch?v="+value
+    p=urlparse(value)
+    if p.scheme != "https" or p.fragment or p.netloc not in ("www.youtube.com","youtube.com","m.youtube.com","youtu.be"):
+        raise ValueError("INVALID_PUBLIC_VIDEO")
+    v=(parse_qs(p.query).get("v") or [""])[0] if p.path=="/watch" and p.netloc!="youtu.be" else p.path.strip("/") if p.netloc=="youtu.be" else ""
+    if not VID.fullmatch(v):
+        raise ValueError("INVALID_PUBLIC_VIDEO")
+    return "https://www.youtube.com/watch?v="+v
+
+def short(value, n):
+    return value[:n] if isinstance(value,str) else None
+
+def num(value):
+    return value if isinstance(value,(int,float)) and not isinstance(value,bool) and value >= 0 else None
+
+def actual_thumbnail(d):
+    candidates=[d.get("thumbnail")]+[x.get("url") for x in (d.get("thumbnails") or []) if isinstance(x,dict)]
+    for value in candidates:
+        if isinstance(value,str):
+            parsed=urlparse(value)
+            if parsed.scheme=="https" and parsed.netloc in ("i.ytimg.com","img.youtube.com"):
+                return value[:1500]
+    return None
+
+def entry(d, detail=False, parent=None):
+    vid=d.get("id")
+    if not isinstance(vid,str) or not VID.fullmatch(vid):
+        return None
+    parent=parent or {}
+    upload=d.get("upload_date") if re.fullmatch(r"\d{8}",str(d.get("upload_date") or "")) else None
+    stamp=num(d.get("timestamp"))
+    if upload and not stamp:
+        try:
+            stamp=int(datetime.datetime.strptime(upload,"%Y%m%d").replace(tzinfo=datetime.timezone.utc).timestamp())
+        except ValueError:
+            stamp=None
+    row={
+        "video_id":vid,"url":"https://www.youtube.com/watch?v="+vid,
+        "title":short(d.get("title"),500),"channel":short(d.get("channel") or d.get("uploader") or parent.get("channel") or parent.get("uploader"),200),
+        "channel_id":short(d.get("channel_id") or parent.get("channel_id"),50),"duration_seconds":num(d.get("duration")),
+        "views":num(d.get("view_count")),"view_precision":"reported" if d.get("view_count") is not None else "unknown",
+        "upload_date":upload,
+        "published_timestamp":stamp,
+        # Whole days since publication as of this read, so a caller never has to compute it.
+        "age_days":max(0,int((datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromtimestamp(stamp,datetime.timezone.utc)).total_seconds()//86400)) if stamp else None,
+        "thumbnail_url":actual_thumbnail(d),
+    }
+    if detail:
+        row["description"]=short(d.get("description"),8000)
+        row["tags"]=[x[:150] for x in (d.get("tags") or []) if isinstance(x,str)][:100]
+        row["comments"]=[short(c.get("text"),500) for c in (d.get("comments") or []) if isinstance(c,dict) and isinstance(c.get("text"),str)][:10]
+        row["comment_count"]=num(d.get("comment_count"))
+        row["comment_sample_count"]=len(row["comments"])
+        row["live_status"]=short(d.get("live_status"),100)
+    return row
+
+
+def commons_research(mode, target, limit):
+    """Read Commons media metadata; a license claim is not an admission."""
+    from html.parser import HTMLParser
+    from urllib.parse import urlencode, urlsplit, urlunsplit
+    from urllib.request import Request, urlopen
+    class Plain(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.parts, self.links = [], []
+        def handle_data(self, data):
+            self.parts.append(data)
+        def handle_starttag(self, tag, attrs):
+            if tag == "a" and dict(attrs).get("href"):
+                self.links.append(dict(attrs)["href"])
+    def parse_html(value):
+        parser = Plain()
+        parser.feed(str(value or "")[:16000])
+        return parser
+    def plain(value, n=1000):
+        return " ".join(" ".join(parse_html(value).parts).split())[:n]
+    def origin_links(value):
+        links = []
+        for raw in parse_html(value).links:
+            u = urlsplit(raw)
+            host = u.hostname or ""
+            if u.scheme != "https" or u.username or u.password or not host:
+                continue
+            # Never expose signed download tokens or request arbitrary origin URLs.
+            if host in ("www.youtube.com", "youtube.com") and u.path == "/watch":
+                video = (parse_qs(u.query).get("v") or [""])[0]
+                if VID.fullmatch(video):
+                    links.append("https://www.youtube.com/watch?v="+video)
+            elif host.endswith(".gov") and not u.query:
+                links.append(urlunsplit(("https",host,u.path,"","")))
+        return list(dict.fromkeys(links))[:8]
+    target = target.strip()
+    if mode not in ("search","detail") or not target or len(target)>400 or any(ord(c)<32 for c in target):
+        raise ValueError("INVALID_QUERY")
+    params = {"action":"query","format":"json","formatversion":2,"prop":"imageinfo|categories|revisions",
+              "iiprop":"url|mime|size|sha1|extmetadata","cllimit":50,"rvprop":"ids"}
+    if mode == "search":
+        params.update(generator="search",gsrnamespace=6,gsrlimit=min(limit,15),gsrsearch=target+" filetype:video")
+    else:
+        if not target.startswith("File:") or "|" in target:
+            raise ValueError("INVALID_PUBLIC_VIDEO")
+        params.update(titles=target,redirects=1)
+    request = Request("https://commons.wikimedia.org/w/api.php?"+urlencode(params),
+                      headers={"User-Agent":"Rakazo public media research/1.0","Accept":"application/json"})
+    with urlopen(request, timeout=20) as response:
+        if urlsplit(response.geturl()).hostname != "commons.wikimedia.org":
+            raise ValueError("INVALID_PUBLIC_VIDEO")
+        raw = response.read(2_000_001)
+    if len(raw)>2_000_000:
+        raise ValueError("INVALID_QUERY")
+    answer=json.loads(raw)
+    items=[]
+    for page in answer.get("query",{}).get("pages",[]):
+        if not isinstance(page.get("pageid"),int) or not page.get("imageinfo"):
+            continue
+        info=page["imageinfo"][0]
+        if info.get("mime") not in ("video/webm","video/mp4","video/ogg"):
+            continue
+        metadata=info.get("extmetadata",{})
+        def meta(key):
+            return metadata.get(key,{}).get("value","")
+        label=plain(meta("LicenseShortName"),120)
+        restricted=plain(meta("Restrictions"),500)
+        if label.lower() not in ("public domain","cc0","cc0 1.0") or str(meta("Copyrighted")).lower()!="false" or restricted:
+            continue
+        dl=urlsplit(info.get("url",""))
+        if dl.scheme!="https" or dl.netloc!="upload.wikimedia.org" or not dl.path.startswith("/wikipedia/commons/"):
+            continue
+        pid=page["pageid"]
+        rev=(page.get("revisions") or [{}])[0].get("revid")
+        if not isinstance(rev,int):
+            continue
+        cats=[c["title"].removeprefix("Category:") for c in page.get("categories",[]) if isinstance(c.get("title"),str)]
+        artist=plain(meta("Artist"),300)
+        if not artist:
+            continue
+        provenance="https://commons.wikimedia.org/w/index.php?oldid="+str(rev)
+        item={"video_id":"commons-"+str(pid),"source_id":"commons-"+str(pid),
+              "title":page["title"].removeprefix("File:"),"channel":artist,"agency_candidate":artist,
+              "url":provenance,"provenance_page":provenance,"duration_seconds":num(info.get("duration")),
+              "download_url":urlunsplit(("https",dl.netloc,dl.path,"","")),"bytes":info.get("size"),
+              "source_sha1":info.get("sha1"),"license_candidate":label,"copyrighted":False,
+              "license_url":plain(meta("LicenseUrl"),500),"license_categories":cats[:50],
+              "origin_links":origin_links(meta("Credit")),"origin_credit":plain(meta("Credit"),600),
+              "description":plain(meta("ImageDescription"),1600),"source_provider":"wikimedia-commons",
+              "rights_verified":False,"media_downloaded":False,
+              "verification_required":"Confirm official government author/release, jurisdiction, third-party material and intended reuse before verify_rights."}
+        items.append(item)
+    return {"status":"OK" if items else "NO_PUBLIC_DATA","mode":mode,"observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"items":items[:limit],"provider":"wikimedia-commons"}
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("mode",choices=["latest","search","detail"])
+    p.add_argument("target")
+    p.add_argument("--limit",type=int,default=10)
+    p.add_argument("--comments",type=int,default=0)
+    a=p.parse_args()
+    try:
+        if not 1 <= a.limit <= 30 or not 0 <= a.comments <= 10:
+            raise ValueError("INVALID_LIMIT")
+        if a.target.startswith("commons:"):
+            result=commons_research(a.mode,a.target[len("commons:"):],a.limit)
+            print(json.dumps(result,ensure_ascii=False))
+            return 0 if result["items"] else 2
+        if a.mode=="latest":
+            target=canonical_channel(a.target)
+        elif a.mode=="detail":
+            target=canonical_video(a.target)
+        else:
+            if not 1 <= len(a.target.strip()) <= 180 or any(ord(c)<32 for c in a.target):
+                raise ValueError("INVALID_QUERY")
+            target=f"ytsearch{a.limit}:{a.target.strip()}"
+        cmd=[os.environ.get("HTG_YTDLP_BIN",str(Path.home()/".local/bin/yt-dlp")),"--ignore-config","--skip-download","--no-progress","--no-warnings","--no-cache-dir","--compat-options","no-certifi",
+             "--socket-timeout","8","--retries","0","--extractor-retries","0","--dump-single-json"]
+        if a.mode=="detail":
+            cmd+=["--no-playlist"]
+            if a.comments:
+                cmd+=["--get-comments","--extractor-args",f"youtube:max_comments={a.comments},{a.comments},{a.comments},0"]
+        else:
+            # A channel or a search read without --flat-playlist, so every listed video carries its
+            # real upload date and exact view count; flat entries have neither. Members-only or
+            # broken items are skipped instead of failing the whole page.
+            cmd+=["--ignore-errors","--playlist-end",str(min(a.limit,15))]
+        result=subprocess.run(cmd+["--",target],capture_output=True,text=True,timeout=45)
+        if result.returncode:
+            err=result.stderr.lower()
+            code="ACCESS_RESTRICTED" if any(t in err for t in ("sign in","login","captcha","not available","private video","403","429","rate limit","too many requests")) else "SOURCE_READ_FAILED"
+            if not result.stdout.strip():
+                print(json.dumps({"status":code,"mode":a.mode,"observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"items":[]}))
+                return 2
+            # --ignore-errors exits non-zero when one item is skipped; the rest is still a real page.
+            if code=="ACCESS_RESTRICTED":
+                print(json.dumps({"status":code,"mode":a.mode,"observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"items":[]}))
+                return 2
+        raw=json.loads(result.stdout)
+        rows=[entry(x,a.mode=="detail",raw if a.mode=="latest" else None) for x in (raw.get("entries",[]) if a.mode!="detail" else [raw]) if isinstance(x,dict)]
+        unique={r["video_id"]:r for r in rows if r}
+        items=list(unique.values())[:a.limit] if a.mode!="detail" else list(unique.values())
+        print(json.dumps({"status":"OK" if items else "NO_PUBLIC_DATA","mode":a.mode,"observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"items":items},ensure_ascii=False))
+        return 0 if items else 2
+    except (ValueError,subprocess.TimeoutExpired,OSError) as e:
+        code=str(e) if isinstance(e,ValueError) and str(e).startswith("INVALID_") else "SOURCE_READ_FAILED"
+        print(json.dumps({"status":code,"items":[]}))
+        return 2
+if __name__=="__main__":
+    sys.exit(main())

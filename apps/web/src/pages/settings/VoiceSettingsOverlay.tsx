@@ -9,12 +9,8 @@ import type {
   VoiceStatus,
 } from "@rakazo/contracts";
 import {
-  DEFAULT_COMPATIBLE_STT_MODEL,
-  DEFAULT_COMPATIBLE_TTS_MODEL,
-  MAX_TRANSCRIPTION_VOCABULARY_LENGTH,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   remainingVoiceDraftEdits,
-  savedVoiceTranscriptionVocabulary,
   voiceConnectionForm,
 } from "@rakazo/contracts";
 import { fetchFresh } from "@rakazo/core/query";
@@ -45,6 +41,7 @@ import { useModelOAuthSignIn } from "../../lib/models/use-model-oauth-signin";
 import { useSpaceQueries } from "../../lib/query/query";
 import { useBoundSpaceId, useSpaceRpc } from "../../lib/query/space-rpc";
 import { errorText } from "../../lib/query/user-error";
+import { SelfHostedVoiceFields } from "./self-hosted-voice-fields";
 import { VoiceModelConnectionActions } from "./voice-model-connection-actions";
 
 export function VoiceSettingsOverlay({
@@ -89,11 +86,6 @@ export function VoiceSettingsOverlay({
   const voiceSelectId = useId();
   const speechModelId = useId();
   const baseUrlId = useId();
-  const ttsModelId = useId();
-  const sttModelId = useId();
-  const transcriptionVocabularyId = useId();
-  const sttBaseUrlId = useId();
-  const sttApiKeyId = useId();
   const providerSelectId = useId();
   const [catalog, setCatalog] = useState<VoiceCatalogEntry[]>(cached?.catalog ?? []);
   const [credentials, setCredentials] = useState<VoiceCredential[]>(cached?.credentials ?? []);
@@ -433,21 +425,35 @@ export function VoiceSettingsOverlay({
     }
   }
 
-  async function chooseVoice(nextVoiceId: string) {
+  async function chooseVoice(nextVoiceId: string, { notify = false }: { notify?: boolean } = {}) {
     edited.current.add("voiceId");
     setVoiceId(nextVoiceId);
     if (!credential) return;
     markPending("voice");
     setError(null);
     try {
+      let saved: VoiceStatus;
       try {
-        await rpc.voice.setVoice({ scope, voiceId: nextVoiceId, provider: selected?.id });
+        saved = await rpc.voice.setVoice({ scope, voiceId: nextVoiceId, provider: selected?.id });
       } catch (err) {
         setError(errorText(err, t`Could not save that voice`));
         return;
       }
+      setStatus(saved);
+      queryClient.setQueryData(queries.voice.status.queryKey(scoped), saved);
+      const mergeCredentials = (current: VoiceCredential[]) =>
+        current.map((entry) =>
+          entry.provider === (selected?.id ?? saved.provider)
+            ? { ...entry, voiceId: nextVoiceId, isDefault: true }
+            : { ...entry, isDefault: false },
+        );
+      setCredentials(mergeCredentials);
+      queryClient.setQueryData(queries.voice.credentials.queryKey(scoped), (current) =>
+        current ? mergeCredentials(current) : current,
+      );
       // Saved, so a later model change may show the voice the server moves it to.
       edited.current.delete("voiceId");
+      if (notify) setNotice(t`Saved.`);
       // The voice is saved; a failed read after it only leaves the form behind.
       await refresh(selected?.id, { keepForm: true }).catch((err: unknown) =>
         setError(errorText(err, t`Could not load voice settings`)),
@@ -455,6 +461,13 @@ export function VoiceSettingsOverlay({
     } finally {
       markPending(null);
     }
+  }
+
+  async function saveTypedVoice() {
+    const next = voiceId.trim();
+    if (!next) return;
+    setNotice(null);
+    await chooseVoice(next, { notify: true });
   }
 
   /** The server moved the voice to one the new model has; show it with the new model's voices. */
@@ -666,102 +679,22 @@ export function VoiceSettingsOverlay({
                       </Field>
                     )}
                     {selfHosted ? (
-                      <>
-                        <Field className="mt-5">
-                          <FieldLabel htmlFor={ttsModelId}>
-                            <Trans>Speech model</Trans>
-                          </FieldLabel>
-                          <Input
-                            id={ttsModelId}
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={ttsModel}
-                            maxLength={200}
-                            onChange={(event) => {
-                              edited.current.add("ttsModel");
-                              setTtsModel(event.target.value);
-                            }}
-                            placeholder={DEFAULT_COMPATIBLE_TTS_MODEL}
-                          />
-                        </Field>
-                        <Field className="mt-5">
-                          <FieldLabel htmlFor={sttModelId}>
-                            <Trans>Transcription model</Trans>
-                          </FieldLabel>
-                          <Input
-                            id={sttModelId}
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={sttModel}
-                            maxLength={200}
-                            onChange={(event) => {
-                              edited.current.add("sttModel");
-                              setSttModel(event.target.value);
-                            }}
-                            placeholder={DEFAULT_COMPATIBLE_STT_MODEL}
-                          />
-                        </Field>
-                        {selected.transcriptionVocabulary ? (
-                          <Field className="mt-5">
-                            <FieldLabel htmlFor={transcriptionVocabularyId}>
-                              <Trans>Transcription vocabulary</Trans>
-                            </FieldLabel>
-                            <Input
-                              id={transcriptionVocabularyId}
-                              autoComplete="off"
-                              spellCheck={false}
-                              maxLength={MAX_TRANSCRIPTION_VOCABULARY_LENGTH}
-                              placeholder={t`Names and terms (optional)`}
-                              value={
-                                transcriptionVocabulary ??
-                                savedVoiceTranscriptionVocabulary(credential, baseUrl, sttBaseUrl)
-                              }
-                              onChange={(event) => {
-                                edited.current.add("transcriptionVocabulary");
-                                edited.current.add("baseUrl");
-                                edited.current.add("sttBaseUrl");
-                                setTranscriptionVocabulary(event.target.value);
-                              }}
-                            />
-                          </Field>
-                        ) : null}
-                        <Field className="mt-5">
-                          <FieldLabel htmlFor={sttBaseUrlId}>
-                            <Trans>Transcription server URL</Trans>
-                          </FieldLabel>
-                          <Input
-                            id={sttBaseUrlId}
-                            type="url"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={sttBaseUrl}
-                            onChange={(event) => {
-                              edited.current.add("sttBaseUrl");
-                              setSttBaseUrl(event.target.value);
-                            }}
-                            placeholder={baseUrl.trim() || "http://192.168.1.10:8880/v1"}
-                          />
-                        </Field>
-                        {sttBaseUrl.trim() ? (
-                          <Field className="mt-5">
-                            <FieldLabel htmlFor={sttApiKeyId}>
-                              <Trans>Transcription API key</Trans>
-                            </FieldLabel>
-                            <Input
-                              id={sttApiKeyId}
-                              type="password"
-                              autoComplete="new-password"
-                              value={sttApiKey}
-                              onChange={(event) => {
-                                // The key belongs to this address, so a refresh must not swap it.
-                                edited.current.add("sttBaseUrl");
-                                setSttApiKey(event.target.value);
-                              }}
-                              placeholder={t`Optional`}
-                            />
-                          </Field>
-                        ) : null}
-                      </>
+                      <SelfHostedVoiceFields
+                        selected={selected}
+                        credential={credential}
+                        baseUrl={baseUrl}
+                        ttsModel={ttsModel}
+                        sttModel={sttModel}
+                        transcriptionVocabulary={transcriptionVocabulary}
+                        sttBaseUrl={sttBaseUrl}
+                        sttApiKey={sttApiKey}
+                        edited={edited}
+                        onTtsModelChange={setTtsModel}
+                        onSttModelChange={setSttModel}
+                        onTranscriptionVocabularyChange={setTranscriptionVocabulary}
+                        onSttBaseUrlChange={setSttBaseUrl}
+                        onSttApiKeyChange={setSttApiKey}
+                      />
                     ) : null}
                     {(keyless && credential) || linked || keyFolded ? null : (
                       <Button
@@ -802,6 +735,8 @@ export function VoiceSettingsOverlay({
                           id={voiceSelectId}
                           list={`${voiceSelectId}-list`}
                           className="w-full"
+                          autoComplete="off"
+                          spellCheck={false}
                           value={voiceId}
                           disabled={busy}
                           onChange={(event) => {
@@ -815,7 +750,7 @@ export function VoiceSettingsOverlay({
                           onKeyDown={(event) => {
                             if (event.key !== "Enter") return;
                             event.preventDefault();
-                            event.currentTarget.blur();
+                            void saveTypedVoice();
                           }}
                         />
                         <datalist id={`${voiceSelectId}-list`}>
@@ -842,6 +777,17 @@ export function VoiceSettingsOverlay({
                       />
                     )}
                   </div>
+                  {typedVoice ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy || !voiceId.trim()}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => void saveTypedVoice()}
+                    >
+                      {pending === "voice" ? <Trans>Saving…</Trans> : <Trans>Save</Trans>}
+                    </Button>
+                  ) : null}
                   <Button
                     variant="ghost"
                     size="icon"

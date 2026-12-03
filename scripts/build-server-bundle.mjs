@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Packs the API, worker, web server and migrations into one archive that runs on plain Node, or
-// on Electron's binary with ELECTRON_RUN_AS_NODE=1, for hosts that run Rakazo without containers.
+// on Electron's binary with ELECTRON_RUN_AS_NODE=1, for hosts that run HT-Group without containers.
 // Usage: build-server-bundle.mjs <out-dir> [download-base-url]
 // Needs `pnpm db:generate` and `pnpm --filter @rakazo/web build` first. Writes
 // rakazo-server-<platform>-<arch>-<version>.tar.xz and server-bundle.json { url, sha256, size,
@@ -41,8 +41,9 @@ const ENTRYPOINTS = {
 // Their production dependencies are what the bundled code may load at runtime, for example
 // mermaid and the Prisma CLI that applies migrations.
 const SERVER_WORKSPACES = ["apps/api", "apps/worker"];
-// Read from disk at runtime, outside any package: the computer image's page-browser scripts.
-const EXTRA_PATHS = ["infra/sandboxes/computer"];
+// Read from disk at runtime, outside any package: the computer image's page-browser scripts
+// and the HT-Group provisioning catalog.
+const EXTRA_PATHS = ["infra/sandboxes/computer", "private-skills/htgroup-catalog"];
 
 for (const required of ["apps/web/dist/index.html", "packages/db/src/generated"]) {
   if (!fs.existsSync(path.join(repo, required))) {
@@ -135,10 +136,14 @@ function addWorkspace(dir) {
   if (workspaces.has(dir)) return;
   workspaces.add(dir);
   const manifest = readJson(path.join(repo, dir, "package.json"));
-  const tracked = execFileSync("git", ["ls-files", "-z", "--", dir], {
-    cwd: repo,
-    encoding: "utf8",
-  })
+  const tracked = execFileSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", dir],
+    {
+      cwd: repo,
+      encoding: "utf8",
+    },
+  )
     .split("\0")
     .filter((file) => file && !/\.test\.[cm]?tsx?$|\/src\/.*\.(?:e2e|eval)\./.test(file));
   for (const file of dir.startsWith("apps/") ? [`${dir}/package.json`] : tracked) {

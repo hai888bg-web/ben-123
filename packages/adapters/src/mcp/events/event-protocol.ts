@@ -136,7 +136,7 @@ export class EventProtocol {
           ...params,
           _meta: {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL,
-            "io.modelcontextprotocol/clientInfo": { name: "Rakazo", version: "1.0.0" },
+            "io.modelcontextprotocol/clientInfo": { name: "HT-Group", version: "1.0.0" },
             "io.modelcontextprotocol/clientCapabilities": { extensions: { [EXTENSION]: {} } },
           },
         },

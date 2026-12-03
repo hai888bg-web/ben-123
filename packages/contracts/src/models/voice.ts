@@ -31,6 +31,8 @@ export const VoiceCatalogEntrySchema = z.object({
   speechModels: z.boolean().optional(),
   /** A voice id can be typed, because a model's voices may be missing from its listing. */
   freeformVoice: z.boolean().optional(),
+  /** The provider honors a custom reading speed multiplier on speech synthesis. */
+  narrationSpeed: z.boolean().optional(),
 });
 export type VoiceCatalogEntry = z.infer<typeof VoiceCatalogEntrySchema>;
 
@@ -77,3 +79,25 @@ export const VoiceStatusSchema = z.object({
   voiceId: z.string(),
 });
 export type VoiceStatus = z.infer<typeof VoiceStatusSchema>;
+
+export const MIN_NARRATION_VOICE_SPEED = 0.5;
+export const MAX_NARRATION_VOICE_SPEED = 2;
+export const DEFAULT_NARRATION_VOICE_SPEED = 1;
+
+export const BotVoiceConfigSchema = z.object({
+  provider: z.string(),
+  hasKey: z.boolean(),
+  voiceId: z.string(),
+  speed: z.number(),
+  updatedAt: z.string().optional(),
+});
+export type BotVoiceConfig = z.infer<typeof BotVoiceConfigSchema>;
+
+export const SaveBotVoiceConfigInput = z.object({
+  botId: Id,
+  provider: z.string().trim().min(1).max(64),
+  apiKey: z.string().max(4096).optional(),
+  voiceId: z.string().trim().min(1).max(160),
+  speed: z.number().finite().min(MIN_NARRATION_VOICE_SPEED).max(MAX_NARRATION_VOICE_SPEED),
+});
+export type SaveBotVoiceConfigInput = z.infer<typeof SaveBotVoiceConfigInput>;

@@ -23,6 +23,7 @@ export const exclude = [
   "apps/api/src/telemetry/{monitoring,native-monitoring}.ts",
   "apps/api/src/cli/**",
   "apps/worker/src/index.ts",
+  "apps/mcp-server/src/index.ts",
   // Build configuration. Deployment and tooling under infra/ and scripts/ are not included at all.
   "apps/*/{vite,playwright,metro,app}.config.{ts,js}",
   "apps/desktop/scripts/**",

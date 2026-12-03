@@ -142,7 +142,9 @@ export function useModelConnectionForm({
 
   const endpointPresets = useMemo(() => compatibleEndpointPresets(catalog), [catalog]);
   const endpointPreset = isOpenAiCompatible
-    ? matchCompatibleEndpointPreset(endpointPresets, presetBaseUrl ?? credential?.baseUrl)
+    ? presetBaseUrl === ""
+      ? endpointPresets.find((preset) => preset.baseUrl === "")
+      : matchCompatibleEndpointPreset(endpointPresets, presetBaseUrl ?? credential?.baseUrl)
     : undefined;
   const matchedEndpoint = isOpenAiCompatible
     ? matchCompatibleEndpointPreset(endpointPresets, baseUrl)

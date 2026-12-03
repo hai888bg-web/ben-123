@@ -355,15 +355,15 @@ export default function SignIn() {
                   {resetSent || codeStep
                     ? t`Check your email`
                     : chooser
-                      ? t`Welcome to Rakazo`
+                      ? t`Welcome to HT-Group`
                       : presented && mode === "in"
                         ? t`Welcome back`
                         : presented && mode === "up"
                           ? t`Create your account`
                           : mode === "in"
-                            ? t`Sign in to Rakazo`
+                            ? t`Sign in to HT-Group`
                             : mode === "up"
-                              ? t`Sign up for Rakazo`
+                              ? t`Sign up for HT-Group`
                               : t`Reset your password`}
                 </Text>
                 {chooser ? (

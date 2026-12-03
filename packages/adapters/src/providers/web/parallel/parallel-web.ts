@@ -19,7 +19,7 @@ import {
 import { assertSafeWebUrl, withAbort } from "../../../web/web-ssrf.js";
 
 const ENDPOINT = "https://mcp.parallel.ai/mcp";
-const USER_AGENT = "Rakazo/0.1 (+https://github.com/elie222/rakazo; web tools)";
+const USER_AGENT = "HT-Group/0.1 (+https://github.com/elie222/rakazo; web tools)";
 const MAX_SNIPPET_CHARS = 8_000;
 const pageSchema = z.object({
   url: z.string().max(8_192),

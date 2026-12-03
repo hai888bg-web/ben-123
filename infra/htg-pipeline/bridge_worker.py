@@ -1,5 +1,5 @@
 """Direct internal file bridge. No MCP, no public port, no untrusted paths."""
-import hashlib,json,os,pathlib,re,time,uuid
+import hashlib,json,os,pathlib,re,sqlite3,time,uuid
 import workflow as w
 import scope_registry as sr
 import package_builder
@@ -377,7 +377,9 @@ def emit():
    "jobs":w.summary(scope),
    "source_catalog":catalog,
    **({"warehouse_summary":warehouse_summary} if warehouse_summary is not None else {}),
+   "software_enabled":publisher.software_access_enabled(scope),
    "production_enabled":publisher.production_enabled(scope),
+   "youtube_publish_enabled":publisher.youtube_publish_enabled(scope),
    **({"production_plan":plan,"manual_plan":manual} if plan is not None else {}),
   }
   w.jsonwrite(ROOT/"status"/(scope+".json"),_compact_status_payload(status_payload))
@@ -453,24 +455,25 @@ def coerce_payload(value):
  except ImportError:return value
  try:return self_repair.repair_json(value)[0]
  except Exception:return value
-def _find_active_case_preview_job(scope,case_id):
+def _find_active_case_preview_job(scope,case_id,mode="preview"):
  try:
   with w.tenant_lock(scope):
    usage=w.read(w.ROOT/"tenants"/scope/"case-usage.json")
   existing_id=usage.get(case_id) if isinstance(usage,dict) else None
   if isinstance(existing_id,str) and w.ID.fullmatch(existing_id):
    r=w.state(existing_id)
-   if r["scope"]==scope and r["mode"]=="preview" and r["state"] not in w.TERMINAL:
+   if r["scope"]==scope and r["mode"]==mode and r["state"] not in w.TERMINAL:
     return r
  except (OSError,ValueError,TypeError):pass
  try:
   suffix=":"+case_id
   with w.db() as con:
-   rows=con.execute("SELECT * FROM jobs WHERE scope=? AND mode='preview' ORDER BY created DESC",(scope,)).fetchall()
+   rows=con.execute("SELECT * FROM jobs WHERE scope=? AND mode=? ORDER BY created DESC",(scope,mode)).fetchall()
   for row in rows:
    r=dict(row)
    if r["state"] not in w.TERMINAL and str(r["slot"]).endswith(suffix):
     return r
+ except sqlite3.Error:raise
  except Exception:pass
  return None
 def handle(req):
@@ -483,6 +486,9 @@ def handle(req):
  if action=="preview":
   if role!="Sỹ":return {"status":"DENIED"}
   return {"status":"CURRENT_PREVIEW","jobs":[r for r in w.summary(scope) if r["mode"]=="preview"]}
+ if action in ("start","warehouse","package","plan"):
+  import publisher_bridge
+  if not publisher_bridge.software_access_enabled(scope):return {"status":"LICENSE_REQUIRED"}
  if action=="warehouse":
   if role!="Trang":return {"status":"DENIED"}
   data=coerce_payload(req.get("payload"))
@@ -500,6 +506,8 @@ def handle(req):
   payload=coerce_payload(req.get("payload"))
   if not isinstance(payload,dict) or payload.get("mode") not in ("preview","production"):return {"status":"INVALID_MODE"}
   mode=payload["mode"]
+  import publisher_bridge
+  if mode=="production" and not publisher_bridge.production_enabled(scope):return {"status":"PRODUCTION_GATE_CLOSED"}
   if mode=="preview":
    run=req.get("runId")
    if not isinstance(run,str) or not w.ID.fullmatch(run):return {"status":"INVALID_RUN"}
@@ -537,13 +545,14 @@ def handle(req):
    else:
     slot="preview:"+run
   else:
-   import publisher_bridge
-   if not publisher_bridge.production_enabled(scope):return {"status":"PRODUCTION_GATE_CLOSED"}
-   current=publisher_bridge.production_plan_for_scope(scope)
-   manual=publisher_bridge.manual_plan_for_scope(scope,current) if current is not None else None
    if payload.get("daily") is True:
     is_manual=payload.get("manual") is True
     if set(payload)!=({"mode","daily","manual"} if is_manual else {"mode","daily"}):return {"status":"INVALID_DAILY_REQUEST"}
+    current=publisher_bridge.production_plan_for_scope(scope)
+    if not current or current.get("status")!="READY":return {"status":"DAILY_PLAN_UNAVAILABLE"}
+    manual=publisher_bridge.manual_plan_for_scope(scope,current)
+    if not current["slots"] and not (manual and manual.get("manual_phase")=="IN_PROGRESS"):
+     return {"status":"NO_SCHEDULE_SLOTS_CONFIGURED","date":current.get("date"),"total_videos_per_day":0,"reserved":0,"slots":[]}
     if is_manual:
      plan=publisher_bridge.begin_manual_batch(scope)
      if not plan:return {"status":"MANUAL_PLAN_UNAVAILABLE"}
@@ -553,8 +562,50 @@ def handle(req):
     if not plan or plan.get("status")!="READY":return {"status":"DAILY_PLAN_UNAVAILABLE"}
     results=publisher_bridge.reserve_daily_slots(scope,plan)
     return {"status":"DAILY_SLOTS_RESERVED","manual":is_manual,"date":plan["date"],"total_videos_per_day":plan["total_videos_per_day"],"reserved":sum(x["status"]=="JOB_CREATED_OR_REUSED" for x in results),"slots":results}
-   slot=payload.get("slot")
-   if not isinstance(slot,str) or not publisher_bridge.valid_production_slot(scope,slot):return {"status":"INVALID_SLOT"}
+   explicit_slot=payload.get("slot")
+   if isinstance(explicit_slot,str) and "|" in explicit_slot:
+    if not publisher_bridge.valid_production_slot(scope,explicit_slot):return {"status":"INVALID_SLOT"}
+    slot=explicit_slot
+   else:
+    run=req.get("runId")
+    count=payload.get("count")
+    if count is not None:
+     if not isinstance(run,str) or not w.ID.fullmatch(run):return {"status":"INVALID_RUN"}
+     if type(count) is not int or not 1<=count<=20:return {"status":"INVALID_COUNT"}
+     jobs_out=[]
+     for idx in range(1,count+1):
+      s_slot=f"production:{run}:{idx}"
+      r=w.init(scope,s_slot,mode)
+      if r["state"]=="QUEUED":r=w.move(r["id"],"RESEARCHING","SLOT_RESERVED",source="QUEUED")
+      jobs_out.append({"job_id":r["id"],"slot":r["slot"],"state":r["state"]})
+     return {"status":"JOBS_CREATED_OR_REUSED","jobs":jobs_out}
+    video_key=payload.get("video_key")
+    case_id=payload.get("case_id")
+    idem_key=payload.get("idempotency_key")
+    if case_id is not None:
+     if not isinstance(case_id,str) or not SLOT_PART.fullmatch(case_id) or len(case_id)>64:return {"status":"INVALID_SLOT"}
+     reused=_find_active_case_preview_job(scope,case_id,mode="production")
+     if reused is not None:
+      if reused["state"]=="QUEUED":reused=w.move(reused["id"],"RESEARCHING","SLOT_RESERVED",source="QUEUED")
+      elif payload.get("retry") is True and reused["state"] in ("BLOCKED_TIMEOUT","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_RIGHTS","BLOCKED_QC"):
+       reused=w.move(reused["id"],"RESEARCHING","MANUAL_RETRY",source=reused["state"],reset_attempt=True)
+      return {"status":"JOB_CREATED_OR_REUSED","job_id":reused["id"],"slot":reused["slot"],"state":reused["state"],"reused":True}
+    if explicit_slot is not None:
+     if not isinstance(explicit_slot,str) or not SLOT_PART.fullmatch(explicit_slot):return {"status":"INVALID_SLOT"}
+     slot=explicit_slot if explicit_slot.startswith(("production:","prep:")) else "production:"+explicit_slot
+    elif video_key is not None:
+     if not isinstance(run,str) or not w.ID.fullmatch(run):return {"status":"INVALID_RUN"}
+     if not isinstance(video_key,str) or not SLOT_PART.fullmatch(video_key) or len(video_key)>64:return {"status":"INVALID_SLOT"}
+     slot=f"production:{run}:{video_key}"
+    elif case_id is not None:
+     if not isinstance(run,str) or not w.ID.fullmatch(run):return {"status":"INVALID_RUN"}
+     slot=f"production:{run}:{case_id}"
+    elif idem_key is not None:
+     if not isinstance(idem_key,str) or not SLOT_PART.fullmatch(idem_key) or len(idem_key)>64:return {"status":"INVALID_SLOT"}
+     slot=f"production:idem:{idem_key}"
+    else:
+     if not isinstance(run,str) or not w.ID.fullmatch(run):return {"status":"INVALID_RUN"}
+     slot="production:"+run
   r=w.init(scope,slot,mode)
   if r["state"]=="QUEUED":r=w.move(r["id"],"RESEARCHING","SLOT_RESERVED",source="QUEUED")
   elif payload.get("retry") is True and r["state"] in ("BLOCKED_TIMEOUT","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_RIGHTS","BLOCKED_QC"):
@@ -629,13 +680,19 @@ def handle(req):
  return {"status":"INVALID_ACTION"}
 def tick():
  for p in [x for x in sorted((ROOT/"requests").glob("*.json")) if not (ROOT/"receipts"/x.name).exists()][:50]:
-  if p.is_symlink() or not UUID.fullmatch(p.stem) or p.stat().st_size>300_000:continue
   out=ROOT/"receipts"/p.name
   if out.exists():continue
   try:
+   if p.is_symlink() or not UUID.fullmatch(p.stem) or p.stat().st_size>300_000:continue
    req=w.read(p)
+  except FileNotFoundError:continue
+  except (OSError,ValueError) as e:
+   w.jsonwrite(out,{"request_id":p.stem,"result":{"status":"BLOCKED_INTERNAL","reason":type(e).__name__},"at":time.time()})
+   continue
+  try:
    if req.get("request_id")!=p.stem:raise ValueError()
    result=handle(req)
+  except sqlite3.Error:raise
   except Exception as e:result={"status":"BLOCKED_INTERNAL","reason":type(e).__name__}
   w.jsonwrite(out,{"request_id":p.stem,"result":result,"at":time.time()})
  emit()

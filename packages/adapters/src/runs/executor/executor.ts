@@ -1,10 +1,11 @@
 import { DEFAULT_CONTEXT_STRATEGY } from "@rakazo/adapter-kit";
 import type { ThreadEvents } from "@rakazo/db";
-import { retryWhileDatabaseUnavailable } from "@rakazo/db";
+import { retryWhileDatabaseUnavailable, trackWorkSessionForRun } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { createBrowserProvider } from "../../browser/browser-provider-factory.js";
 import { createMediaGenerationProvider } from "../../media/media-generation-factory.js";
 import { createPaidServiceProvider } from "../../payments/paid-services-factory.js";
+import { enforceEmployeeWorkflowRun } from "../../routines/employee-workflow-gate.js";
 import { promptTaskCallback } from "../../tasks/task-callbacks.js";
 import { createWebProvider } from "../../web/web-provider-factory.js";
 import { assembleRunTurn } from "../assembly/run-assembly.js";
@@ -21,7 +22,11 @@ import {
   holdRun,
   releaseRunHold,
 } from "../lifecycle/run-attempt.js";
-import { retryRunSetup, runEndedForThisWorker } from "../lifecycle/run-lifecycle.js";
+import {
+  failRunBeforeTurn,
+  retryRunSetup,
+  runEndedForThisWorker,
+} from "../lifecycle/run-lifecycle.js";
 import { resolveConnectedRunModel, resolveRunModel } from "../turn/run-model.js";
 import { runModelTurn } from "../turn/run-model-turn.js";
 import type { ExecutorDeps } from "./executor-deps.js";
@@ -98,7 +103,47 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
         onRunStarted?.();
         hold.dispatchHandedOff = Boolean(onRunStarted);
         if (hold.setupFailure) throw hold.setupFailure.error;
-        const turn = await assembleRunTurn(services, hold);
+        const gate = await enforceEmployeeWorkflowRun(hold.deps.prisma, run);
+        if (!gate.ok) {
+          const bot = await hold.deps.prisma.bot.findUnique({
+            where: { id: run.botId },
+            select: { name: true },
+          });
+          await failRunBeforeTurn(
+            hold.deps,
+            run,
+            bot?.name ?? "",
+            {
+              attemptId: hold.attempt.id,
+              workerId,
+              fence: hold.fence,
+            },
+            gate.message,
+          );
+          return;
+        }
+        if (run.taskId) {
+          const taskId = run.taskId;
+          await bestEffort(
+            "track admitted work session",
+            (async () => {
+              const thread = await hold.deps.prisma.thread.findUnique({
+                where: { id: run.threadId },
+                select: { groupId: true, helperBotId: true },
+              });
+              await trackWorkSessionForRun(hold.deps.prisma, {
+                spaceId: run.spaceId,
+                botId: run.botId,
+                threadId: run.threadId,
+                taskId,
+                kind: thread?.groupId || thread?.helperBotId ? "helper" : "main",
+              });
+            })(),
+          );
+        }
+        const turn = await assembleRunTurn(services, hold, {
+          admissionVerified: gate.admissionVerified === true,
+        });
         if (!turn) return;
         await runModelTurn(services, hold, turn);
       } catch (setupError) {

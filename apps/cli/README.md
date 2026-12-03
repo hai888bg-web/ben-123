@@ -1,6 +1,6 @@
-# Rakazo CLI
+# HT-Group CLI
 
-Chat with your [Rakazo](https://rakazo.com) bots and delegate tasks from a terminal or script.
+Chat with your [HT-Group](https://rakazo.com) bots and delegate tasks from a terminal or script.
 
 ## Install
 
@@ -10,10 +10,10 @@ Requires Node.js 24 or later.
 npm install --global @rakazo/cli
 ```
 
-## Connect to Rakazo
+## Connect to HT-Group
 
-In Rakazo, open **Settings → API keys** and create a key. Run `rakazo login`
-and enter your Rakazo server URL and API key when prompted.
+In HT-Group, open **Settings → API keys** and create a key. Run `rakazo login`
+and enter your HT-Group server URL and API key when prompted.
 
 ```sh
 rakazo login
@@ -39,5 +39,5 @@ chat, or task commands for machine-readable output. For scripts, set
 `RAKAZO_URL` and `RAKAZO_API_KEY` to override the saved login.
 
 Run `rakazo --help` for command options. See the
-[Rakazo API documentation](https://github.com/elie222/rakazo/blob/main/docs/bot-api.md)
+[HT-Group API documentation](https://github.com/elie222/rakazo/blob/main/docs/bot-api.md)
 for more on authentication, tasks, and callbacks.

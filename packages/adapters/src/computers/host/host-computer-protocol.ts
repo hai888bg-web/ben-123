@@ -33,6 +33,23 @@ const directories = z.discriminatedUnion("action", [
     names: z.array(z.string().max(256)).max(256),
   }),
 ]);
+export const FORBIDDEN_LOCAL_AI_PORTS = new Set<number>([
+  2375, 2376, 3100, 3200, 3306, 5173, 5174, 5432, 5433, 5900, 6379, 7091, 8768, 8770, 9222, 9229,
+  13900, 17493, 18771, 27017,
+]);
+
+export const localAiGatewayPayload = z.object({
+  httpMethod: z.enum(["GET", "POST"]),
+  port: z.number().int().min(1024).max(65535),
+  path: z.string().min(1).max(256),
+  headers: z.record(z.string().max(128), z.string().max(8192)).optional(),
+  bodyBase64: z.string().max(HOST_COMPUTER_MAX_BYTES).optional(),
+});
+export type LocalAiGatewayPayload = z.infer<typeof localAiGatewayPayload>;
+export type LocalAiGatewayStreamEvent =
+  | { kind: "head"; status: number; headers: Record<string, string> }
+  | { kind: "chunk"; data: string };
+
 const base = { botId: z.string().min(1).max(256), runId: z.string().min(1).max(256).optional() };
 export const hostComputerRequest = z.discriminatedUnion("method", [
   z.object({
@@ -49,6 +66,7 @@ export const hostComputerRequest = z.discriminatedUnion("method", [
     ]),
   }),
   z.object({ ...base, method: z.literal("execute"), command }),
+  z.object({ ...base, method: z.literal("localAiGateway"), gateway: localAiGatewayPayload }),
   z.object({ ...base, method: z.literal("workspaceDirectories"), directories }),
   z.object({
     ...base,

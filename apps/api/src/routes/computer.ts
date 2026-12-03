@@ -111,7 +111,13 @@ export function computerRoutes(ctx: RouterContext) {
       boot: authed.computer.boot.handler(async ({ context, input }) => {
         const bot = await repos.getBot(context.actor, input.botId);
         if (!bot.computer) throw new IsolationError();
-        if (bot.computer.state === "running" && bot.computer.providerRef) {
+        const desiredKind =
+          (await deps.sandbox.provisionKind?.(bot.computer.homeKey)) ?? bot.computer.kind;
+        if (
+          bot.computer.state === "running" &&
+          bot.computer.providerRef &&
+          bot.computer.kind === desiredKind
+        ) {
           try {
             await ensureComputerWorkspaceLayout(
               deps.sandbox,

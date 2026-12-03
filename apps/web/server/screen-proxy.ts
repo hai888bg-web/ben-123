@@ -16,7 +16,7 @@ const TUNNEL_HANDSHAKE_TIMEOUT_MS = 10_000;
 
 /**
  * The computer is untrusted, so only what noVNC's pages and socket need reaches it. Anything else,
- * such as credentials an access proxy in front of Rakazo expects, stays here.
+ * such as credentials an access proxy in front of HT-Group expects, stays here.
  */
 const FORWARDED_HEADERS = new Set([
   "accept",

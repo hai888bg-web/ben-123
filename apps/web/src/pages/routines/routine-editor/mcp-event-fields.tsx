@@ -45,7 +45,7 @@ export function useMcpEventCatalog(botId: string, watch: RoutineWatchDraft) {
     : events.isPending
       ? t`Loading MCP events…`
       : events.data?.length === 0
-        ? t`This server has no events Rakazo can watch`
+        ? t`This server has no events HT-Group can watch`
         : watch.mcpEventName && !event
           ? t`The saved MCP event is unavailable`
           : null;

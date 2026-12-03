@@ -57,6 +57,12 @@ describe("host-aware sandbox", () => {
     };
     await expect(attempt()).rejects.toThrow("disabled");
     expect(execute).not.toHaveBeenCalled();
+
+    const stopSpy = vi.spyOn(host, "stop");
+    await expect(sandbox.stop(computer, ctx)).resolves.toBeUndefined();
+    await expect(sandbox.destroy(computer, ctx)).resolves.toBeUndefined();
+    expect(stopSpy).not.toHaveBeenCalled();
+    await expect(sandbox.prepare(computer, ctx)).rejects.toThrow("disabled");
   });
 
   it("exposes and routes page commands through the production Docker wrapper", async () => {

@@ -74,7 +74,7 @@ describe("health routes", () => {
   it("keeps public liveness free of deployment details", async () => {
     const response = await app.request("/health");
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
+    await expect(response.json()).resolves.toEqual({ ok: true, status: "healthy" });
   });
 
   it("serves details to direct requests on the API port", async () => {

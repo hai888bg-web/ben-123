@@ -18,7 +18,7 @@ type BuildTemplate = (
   options: Omit<BuildOptions, "alias">,
 ) => Promise<{ name: string }>;
 
-/** Publish the Rakazo computer template to the E2B team that owns this API key. */
+/** Publish the HT-Group computer template to the E2B team that owns this API key. */
 export async function buildE2BComputerTemplate(
   apiKey: string,
   options: {

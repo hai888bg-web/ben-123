@@ -47,6 +47,7 @@ describe("createVoiceProvider", () => {
     process.env.AGENT_RUNTIME = "pi";
     vi.stubEnv("RAKAZO_OPENAI_COMPAT_ALLOW_PUBLIC", "0");
     expect(listVoiceCatalog({ allowPrivateEndpoint: true }).map((entry) => entry.id)).toEqual([
+      "ai33",
       "elevenlabs",
       "openai",
       "cartesia",
@@ -56,6 +57,7 @@ describe("createVoiceProvider", () => {
       "openai-compatible",
     ]);
     expect(listVoiceCatalog().map((entry) => entry.id)).toEqual([
+      "ai33",
       "elevenlabs",
       "openai",
       "cartesia",

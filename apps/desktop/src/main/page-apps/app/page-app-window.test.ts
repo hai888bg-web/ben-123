@@ -24,7 +24,7 @@ describe("pageAppMenu", () => {
     expect(appMenu).toEqual([
       "about",
       "separator",
-      "Open in Rakazo",
+      "Open in HT-Group",
       "Uninstall…",
       "separator",
       "quit",

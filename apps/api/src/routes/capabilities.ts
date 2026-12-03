@@ -44,6 +44,7 @@ import {
   reviewPluginSubmission,
 } from "../integrations/plugin-submissions.js";
 import { signalOrganizationCapabilities } from "../spaces/organization-capabilities.js";
+import { assertNotEmployee } from "../threads/thread-target.js";
 import type { RouterContext } from "./context.js";
 
 export function capabilitiesRoutes(ctx: RouterContext) {
@@ -95,7 +96,8 @@ export function capabilitiesRoutes(ctx: RouterContext) {
   };
   return {
     marketplace: {
-      catalog: authed.marketplace.catalog.handler(async ({ input }) => {
+      catalog: authed.marketplace.catalog.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const [catalog, approved] = await Promise.all([
           pluginMarketplace.catalog(input.query),
           approvedPluginEntries(deps.prisma),
@@ -111,16 +113,19 @@ export function capabilitiesRoutes(ctx: RouterContext) {
         };
       }),
       submissions: authed.marketplace.submissions.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         await requireAdmin(deps, context.actor.userId);
         return listPluginSubmissions(deps.prisma, input.status);
       }),
       review: authed.marketplace.review.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         await requireAdmin(deps, context.actor.userId);
         return reviewPluginSubmission(deps, input, context.signal);
       }),
     },
     capabilities: {
       list: authed.capabilities.list.handler(async ({ context }) => {
+        assertNotEmployee(context.enterprise);
         const managedId = await managedOrganizationId(deps.prisma, context.actor);
         const rows = await deps.prisma.capabilityInstall.findMany({
           where: personalOrOrganizationItemIn(context.actor),
@@ -141,10 +146,12 @@ export function capabilitiesRoutes(ctx: RouterContext) {
           createdAt: row.createdAt.toISOString(),
         }));
       }),
-      sourcePresets: authed.capabilities.sourcePresets.handler(() =>
-        mcpSourcePresetsFor(deps.env.webOrigin),
-      ),
+      sourcePresets: authed.capabilities.sourcePresets.handler(({ context }) => {
+        assertNotEmployee(context.enterprise);
+        return mcpSourcePresetsFor(deps.env.webOrigin);
+      }),
       catalogSearch: authed.capabilities.catalogSearch.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const baseUrl =
           deps.env.integrationsCatalogUrl ??
           (input.usePublicCatalog ? "https://integrations.sh" : undefined);
@@ -158,6 +165,7 @@ export function capabilitiesRoutes(ctx: RouterContext) {
         return { enabled: true, results };
       }),
       install: authed.capabilities.install.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         if (input.kind === "plugin") {
           return installPlugin(
             {
@@ -289,6 +297,7 @@ export function capabilitiesRoutes(ctx: RouterContext) {
         };
       }),
       pluginPreview: authed.capabilities.pluginPreview.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         try {
           const preview = await previewPluginInstall({
             source: input.source,
@@ -320,10 +329,12 @@ export function capabilitiesRoutes(ctx: RouterContext) {
         }
       }),
       remove: authed.capabilities.remove.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         await removeInstall(context.actor, input.id);
         return { ok: true as const };
       }),
       pluginParts: authed.capabilities.pluginParts.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const notify: Array<{ threadId: string; seq: number }> = [];
         const install = await setPluginParts(
           {

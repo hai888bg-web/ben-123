@@ -255,6 +255,7 @@ export async function resolveModelKey(...args: Parameters<typeof resolveModelKey
     redact: [...new Set([...material.redact, ...(apiKey ? [apiKey] : [])])],
     callObserver,
     connectionId: fundingOfferingId ? `credits:${fundingOfferingId}` : credential?.id,
+    ...(material.ownCredential && material.baseUrl ? { credentialOwnerUserId: userId } : {}),
   };
 }
 
@@ -269,6 +270,7 @@ export async function resolveOrganizationModelKey(
   Awaited<ReturnType<typeof resolveModelKeyMaterial>> & {
     connectionId: string;
     callObserver?: undefined;
+    credentialOwnerUserId?: string;
   }
 > {
   if (!modelProviderAllowed(modelProviderAllowlist(), provider))
@@ -303,6 +305,7 @@ export async function resolveOrganizationModelKey(
     billing: "organization",
     redact,
     connectionId,
+    ...(secret.kind === "openai_compatible" ? { credentialOwnerUserId: scope.userId } : {}),
   };
 }
 
@@ -557,6 +560,9 @@ export function resolvedModelRunFields(
 ): Omit<AgentRunRequest["model"], "provider" | "id"> {
   return {
     connectionId: resolved.connectionId,
+    ...(resolved.credentialOwnerUserId
+      ? { credentialOwnerUserId: resolved.credentialOwnerUserId }
+      : {}),
     billing: resolved.billing,
     apiKey: resolved.oauth ? undefined : resolved.apiKey,
     callObserver: resolved.callObserver,

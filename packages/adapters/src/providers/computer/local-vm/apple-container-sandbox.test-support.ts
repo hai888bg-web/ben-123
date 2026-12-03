@@ -46,8 +46,17 @@ if (command === "exec") {
   if (command === "network") process.exit(0);
   if (command === "run") {
     const name = option("--name");
+    const publish = argv.includes("--publish") ? option("--publish") : undefined;
+    const match = publish?.match(/^(?:[^:]+:)?(\d+):(\d+)$/);
+    const publishedPorts = match
+      ? [{ hostPort: Number(match[1]), containerPort: Number(match[2]) }]
+      : [];
     state.vms[name] = {
-      configuration: { id: name, labels: { "rakazo.bot-id": option("--label").split("=")[1] } },
+      configuration: {
+        id: name,
+        labels: { "rakazo.bot-id": option("--label").split("=")[1] },
+        publishedPorts,
+      },
       status: { state: "running", networks: [{ ipv4Address: "192.168.70.2/24", ipv4Gateway: "192.168.70.1" }] },
     };
     save();
@@ -84,7 +93,11 @@ export function fakeCli(
     Object.entries(vms).map(([name, vm]) => [
       name,
       {
-        configuration: { id: name, labels: { "rakazo.bot-id": vm.botId } },
+        configuration: {
+          id: name,
+          labels: { "rakazo.bot-id": vm.botId },
+          publishedPorts: [{ hostPort: 46100, containerPort: 6100 }],
+        },
         status: {
           state: vm.state ?? "running",
           networks: [{ ipv4Address: "192.168.70.2/24", ipv4Gateway: "192.168.70.1" }],

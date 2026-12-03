@@ -12,6 +12,7 @@ import {
 import { isDeletableMemoryDocument } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import { IsolationError } from "@rakazo/db";
+import { employeeMemoryScope } from "../enterprise/employee-memory-access.js";
 import {
   disconnectMemoryProvider,
   persistMemoryProviderConfig,
@@ -28,7 +29,7 @@ export function memoryRoutes(ctx: RouterContext) {
       list: authed.memory.list.handler(async ({ context, input }) => {
         const docs = await deps.prisma.memoryDocument.findMany({
           where: {
-            spaceId: context.actor.spaceId,
+            ...employeeMemoryScope(context.actor, context.enterprise.isEmployee),
             ...(input.botId ? { botId: input.botId } : {}),
             ...(input.scope ? { scope: input.scope } : {}),
           },
@@ -45,6 +46,17 @@ export function memoryRoutes(ctx: RouterContext) {
       }),
       budget: authed.memory.budget.handler(async ({ context, input }) => {
         await repos.getBot(context.actor, input.botId);
+        if (context.enterprise.isEmployee) {
+          const ownedBot = await deps.prisma.bot.findFirst({
+            where: {
+              id: input.botId,
+              spaceId: context.actor.spaceId,
+              userId: context.actor.userId,
+            },
+            select: { id: true },
+          });
+          if (!ownedBot) throw new IsolationError();
+        }
         // Read through the store a run uses, so the numbers match what the bot receives.
         const documents = await readAgentMemory(
           deps.memory,
@@ -59,13 +71,33 @@ export function memoryRoutes(ctx: RouterContext) {
           },
           latestEndedDate(new Date()),
         );
+        if (context.enterprise.isEmployee) {
+          const permitted = await deps.prisma.memoryDocument.findMany({
+            where: {
+              AND: [
+                employeeMemoryScope(context.actor, true),
+                {
+                  OR: [
+                    { scope: "user", botId: null },
+                    { scope: "bot", botId: input.botId },
+                  ],
+                },
+              ],
+            },
+            select: { scope: true, path: true },
+          });
+          const keys = new Set(permitted.map((doc) => JSON.stringify([doc.scope, doc.path])));
+          return buildAgentMemoryPrompt(
+            documents.filter((doc) => keys.has(JSON.stringify([doc.scope, doc.path]))),
+          ).plan;
+        }
         return buildAgentMemoryPrompt(documents).plan;
       }),
       update: authed.memory.update.handler(async ({ context, input }) => {
         const doc = await deps.prisma.memoryDocument.findFirst({
           where: {
             id: input.documentId,
-            spaceId: context.actor.spaceId,
+            ...employeeMemoryScope(context.actor, context.enterprise.isEmployee),
           },
         });
         if (!doc) throw new IsolationError();
@@ -106,7 +138,7 @@ export function memoryRoutes(ctx: RouterContext) {
         const doc = await deps.prisma.memoryDocument.findFirst({
           where: {
             id: input.documentId,
-            spaceId: context.actor.spaceId,
+            ...employeeMemoryScope(context.actor, context.enterprise.isEmployee),
           },
         });
         if (!doc) throw new IsolationError();
@@ -135,7 +167,7 @@ export function memoryRoutes(ctx: RouterContext) {
       exportMarkdown: authed.memory.exportMarkdown.handler(async ({ context, input }) => {
         const docs = await deps.prisma.memoryDocument.findMany({
           where: {
-            spaceId: context.actor.spaceId,
+            ...employeeMemoryScope(context.actor, context.enterprise.isEmployee),
             ...(input.botId ? { botId: input.botId } : {}),
           },
         });
@@ -220,6 +252,7 @@ export function memoryRoutes(ctx: RouterContext) {
     },
     skills: {
       list: authed.skills.list.handler(async ({ context, input }) => {
+        if (context.enterprise.isEmployee) return [];
         await repos.getBot(context.actor, input.botId);
         return taughtSkills.list(context.actor, input.botId);
       }),

@@ -34,7 +34,7 @@ type InstallablePage = {
 
 /**
  * Installs the page as its own app where the desktop can, or opens the app already installed. A
- * browser installs it from the page opened on its own, which this opens in a new window. Rakazo
+ * browser installs it from the page opened on its own, which this opens in a new window. HT-Group
  * installed as an app keeps that window as one of its own, where the browser offers no install.
  */
 export function PageAppButton({ page, className }: { page: InstallablePage; className?: string }) {

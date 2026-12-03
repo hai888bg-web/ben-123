@@ -19,9 +19,11 @@ import { useBilling } from "../../../components/billing/SubscriptionGate";
 import { CreateOrganizationDialog } from "../../../components/spaces/CreateOrganizationDialog";
 import { InviteDialog } from "../../../components/spaces/InviteDialog";
 import { useSignOut } from "../../../lib/auth/sign-out";
+import { IS_EMPLOYEE_EDITION } from "../../../lib/enterprise/edition";
 import type { BotsSidebarDensity } from "../../../lib/preferences/bots-sidebar-density-pref";
 import { useQueryUserId } from "../../../lib/query/query";
 import { switchOrganization, useOrganizations } from "../../../lib/spaces/organizations";
+import { EmployeeAssignedChannelsShelf } from "../../enterprise/employee/EmployeeAssignedChannelsShelf";
 import { ActivityList } from "../../space/ActivityList";
 import { SpaceSearchResults } from "../../space/SpaceSearch";
 import { useAppRail } from "../app-rail";
@@ -311,6 +313,7 @@ export function ShellSidebar({
         >
           {archived}
         </div>
+        {IS_EMPLOYEE_EDITION && !mini ? <EmployeeAssignedChannelsShelf /> : null}
         <div className={mini ? "hidden" : "contents"}>
           <PasskeyOffer />
         </div>

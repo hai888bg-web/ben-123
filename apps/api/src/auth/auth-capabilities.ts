@@ -23,9 +23,7 @@ export function mountAuthCapabilities(
   },
 ) {
   app.get("/api/auth/capabilities", (c) => {
-    const registrationOpen = env.desktopStackToken
-      ? auth.registrationOpen(c.req.raw.headers)
-      : undefined;
+    const registrationOpen = auth.registrationOpen(c.req.raw.headers);
     return c.json({
       sso: env.oidc
         ? { name: env.oidc.name, availability: auth.ssoAvailability() ?? "checking" }

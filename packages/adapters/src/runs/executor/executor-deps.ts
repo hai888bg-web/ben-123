@@ -29,6 +29,7 @@ import type { UserDeviceGateway } from "../../computers/host/user-device-protoco
 import type { RemoteTransportDependencies } from "../../mcp/remote-mcp.js";
 import type { MemoryProviderResolver } from "../../memory/memory-provider-factory.js";
 import type { MessagingDelivery } from "../../messaging/messaging-delivery.js";
+import type { LocalAiGatewayTransport } from "../../network/local-ai-gateway-fetch.js";
 import type { RoutineMcpEvents } from "../../routines/routine-mcp-watch.js";
 import type { CodexLiveCatalog } from "../../runtime/pi/models/pi-codex-catalog.js";
 import type { TicketChangeNotifier } from "../../tasks/ticket-changes.js";
@@ -108,6 +109,8 @@ export interface ExecutorDeps {
   codexCatalog?: CodexLiveCatalog;
   /** The run starter's connected desktop; absent never offers user_computer_shell. */
   userDevices?: UserDeviceGateway;
+  /** Tunnel transport for loopback gateways on paired client machines. */
+  localAiGateway?: LocalAiGatewayTransport;
   /** Aborts when this process's runs must stop: each hands itself back to start elsewhere. */
   shutdownSignal?: AbortSignal;
   /**

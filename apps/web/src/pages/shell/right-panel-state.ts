@@ -1,3 +1,5 @@
+import { IS_EMPLOYEE_EDITION } from "../../lib/enterprise/edition";
+
 export type Panel =
   | "routines"
   | "pages"
@@ -25,7 +27,7 @@ export function rightPanelStorageKey(
   kind: "bot" | "group",
   targetId: string,
 ): string {
-  return `rakazo:right-panel-state:${userId}:${spaceId}:${kind}:${targetId}`;
+  return `rakazo:right-panel-state:${IS_EMPLOYEE_EDITION ? "employee-balanced:" : ""}${userId}:${spaceId}:${kind}:${targetId}`;
 }
 
 export function readRightPanelState(key: string): RightPanelState {

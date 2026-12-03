@@ -11,6 +11,10 @@ import { botModelState, modelOptionKey } from "@rakazo/core";
 import { localizeModelEntry } from "@rakazo/i18n/model-provider";
 import {
   Button,
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -28,11 +32,13 @@ import { LoginBotSettings } from "../../../components/credential-providers/Login
 import { ErrorBoundary, SectionLoadFailed } from "../../../components/ErrorBoundary";
 import { PagesList } from "../../../components/pages/PagesList";
 import { botProfilePatch } from "../../../lib/bots/bot-profile-patch";
+import { IS_EMPLOYEE_EDITION } from "../../../lib/enterprise/edition";
 import { lazyComponent } from "../../../lib/platform/preload-recovery";
 import { useSpaceQueries } from "../../../lib/query/query";
 import { errorText } from "../../../lib/query/user-error";
 import { ROUTINE_PREVIEW_COUNT, RoutineList } from "../../routines/RoutineList";
 import { AvatarStudioPopover } from "./avatar-studio-popover";
+import { BotNarrationVoiceDialog } from "./bot-narration-voice-dialog";
 import {
   DescriptionGroup,
   ModelRow,
@@ -53,6 +59,15 @@ const KnowledgeSection = lazyComponent(() =>
 );
 
 /** The fields saved together as soon as one changes, in the order their saved snapshot keeps them. */
+// OPERATOR_CONSOLE_MODAL_V2: opt-in, fixed same-origin operator console, never an arbitrary URL.
+function operatorConsoleLabel(description: string | null | undefined) {
+  for (const line of (description ?? "").split(/\r?\n/)) {
+    const match = /^\[console:([^\]\r\n]{1,60})\]\(\/duy-youtube\/\)$/.exec(line.trim());
+    if (match) return match[1];
+  }
+  return null;
+}
+
 function advancedValues(bot: Bot) {
   return [
     bot.modelProvider && bot.modelId ? modelOptionKey(bot.modelProvider, bot.modelId) : "",
@@ -176,6 +191,12 @@ export function BotSettings({
   )
     setChangedBefore(changed);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [operatorConsoleOpen, setOperatorConsoleOpen] = useState(false);
+  // Admin Duy uses the same explicitly configured console; employee behavior is unchanged.
+  const operatorConsole =
+    IS_EMPLOYEE_EDITION || bot.name === "Duy" ? operatorConsoleLabel(bot.description) : null;
+  const narrationVoiceEnabled = !IS_EMPLOYEE_EDITION && bot.name.trim() === "Huy";
+  const [narrationVoiceOpen, setNarrationVoiceOpen] = useState(false);
   useEffect(() => {
     if (!settingsOpen || !modelFocusPending.current) return;
     modelFocusPending.current = false;
@@ -340,7 +361,9 @@ export function BotSettings({
       const patch = {
         ...(nextName && nextName !== savedNameRef.current.trim() ? { name: nextName } : {}),
         // Keep untouched profile fields off the wire.
-        ...botProfilePatch(savedDescriptionRef.current, nextDescription),
+        ...(!IS_EMPLOYEE_EDITION
+          ? botProfilePatch(savedDescriptionRef.current, nextDescription)
+          : {}),
         // Unchanged color stays off the wire so a legacy named value cannot fail a name save.
         ...(nextColor !== acceptedAutomatic.current.color ? { color: nextColor } : {}),
         ...(patchOverrides?.avatarSet !== undefined ||
@@ -515,7 +538,15 @@ export function BotSettings({
             <ChevronLeft className="size-4.5 rtl:rotate-180" strokeWidth={1.75} />
           </Button>
           <div className="text-body-lg font-medium text-foreground">
-            {view === "routines" ? <Trans>Routines</Trans> : <Trans>Pages</Trans>}
+            {view === "routines" ? (
+              routines?.adminDaily ? (
+                "Quy trình hằng ngày"
+              ) : (
+                <Trans>Routines</Trans>
+              )
+            ) : (
+              <Trans>Pages</Trans>
+            )}
           </div>
           {headerButtons}
         </div>
@@ -561,7 +592,7 @@ export function BotSettings({
               value={color}
               identity={bot.id}
               status={bot.status}
-              size={76}
+              size={IS_EMPLOYEE_EDITION ? 52 : 76}
               avatarSet={avatarSet}
               onChange={(newColor, nextAvatarSet) => {
                 setColor(newColor);
@@ -608,9 +639,11 @@ export function BotSettings({
                     onClick={() => onViewChange?.("routines")}
                     className="flex items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <Trans>Routines</Trans>
+                    {routines.adminDaily ? "Quy trình hằng ngày" : <Trans>Routines</Trans>}
                     <ChevronRight aria-hidden="true" className="size-3.5 rtl:rotate-180" />
                   </button>
+                ) : routines.adminDaily ? (
+                  "Quy trình hằng ngày"
                 ) : (
                   <Trans>Routines</Trans>
                 )
@@ -646,7 +679,7 @@ export function BotSettings({
               aria-expanded={settingsOpen}
               aria-controls={`${ids}-settings`}
               onClick={() => setSettingsOpen((open) => !open)}
-              className="-my-2 flex min-h-10 w-full items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="-my-2 flex min-h-10 flex-1 items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Trans>Settings</Trans>
               <ChevronDown
@@ -654,7 +687,51 @@ export function BotSettings({
                 className={`size-3.5 transition-transform ${settingsOpen ? "rotate-180" : ""}`}
               />
             </button>
+            {narrationVoiceEnabled ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setNarrationVoiceOpen(true)}
+                data-testid="bot-narration-voice"
+              >
+                Voice
+              </Button>
+            ) : null}
+            {operatorConsole ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setOperatorConsoleOpen(true)}
+                data-testid="bot-operator-console"
+              >
+                {operatorConsole}
+              </Button>
+            ) : null}
           </SectionHeading>
+          {narrationVoiceEnabled && narrationVoiceOpen ? (
+            <BotNarrationVoiceDialog
+              botId={bot.id}
+              open={narrationVoiceOpen}
+              onOpenChange={setNarrationVoiceOpen}
+            />
+          ) : null}
+          {operatorConsole ? (
+            <Dialog open={operatorConsoleOpen} onOpenChange={setOperatorConsoleOpen}>
+              <DialogContent
+                className="flex h-[85dvh] w-[94vw] max-w-none flex-col sm:max-w-6xl"
+                aria-describedby={undefined}
+              >
+                <DialogHeader>
+                  <DialogTitle>{operatorConsole}</DialogTitle>
+                </DialogHeader>
+                <iframe
+                  title={operatorConsole}
+                  src="/duy-youtube/"
+                  className="min-h-0 w-full flex-1 rounded-md border border-border"
+                />
+              </DialogContent>
+            </Dialog>
+          ) : null}
           {/* Stays mounted so an instructions or description draft survives folding it away. */}
           <div id={`${ids}-settings`} hidden={!settingsOpen} className="space-y-6 pt-2">
             <SettingsCard>
@@ -745,19 +822,21 @@ export function BotSettings({
               ) : null}
             </SettingsCard>
             <LoginBotSettings botId={bot.id} />
-            <InstructionSettings key={bot.id} bot={bot} />
+            {!IS_EMPLOYEE_EDITION ? <InstructionSettings key={bot.id} bot={bot} /> : null}
             <ErrorBoundary fallback={<SectionLoadFailed />}>
               <Suspense fallback={null}>
                 <KnowledgeSection botId={bot.id} />
               </Suspense>
             </ErrorBoundary>
-            <DescriptionGroup
-              ids={ids}
-              description={description}
-              onDescriptionChange={setDescription}
-              onCommit={() => void enqueueSave()}
-            />
-            {changed.tools ? (
+            {!IS_EMPLOYEE_EDITION ? (
+              <DescriptionGroup
+                ids={ids}
+                description={description}
+                onDescriptionChange={setDescription}
+                onCommit={() => void enqueueSave()}
+              />
+            ) : null}
+            {!IS_EMPLOYEE_EDITION && changed.tools ? (
               <ToolsGroup
                 ids={ids}
                 disabledBuiltinTools={disabledBuiltinTools}

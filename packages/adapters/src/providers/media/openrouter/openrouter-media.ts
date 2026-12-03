@@ -11,7 +11,9 @@ import { deadlineSignal, ResponseTooLargeError } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging";
 import { z } from "zod";
 import {
+  aspectRatioToImageSize,
   checkMediaModelId,
+  isMediaModelId,
   mediaBaseUrl,
   mediaHttpError,
   requestImagesApiImage,
@@ -96,15 +98,23 @@ export class OpenRouterMediaGenerationProvider implements MediaGenerationProvide
     };
   }
   generateImage(input: MediaGenerationInput, context: AdapterContext): Promise<GeneratedMedia> {
-    const model = this.options.imageModel;
+    const requestedModel = input.model?.trim();
+    if (requestedModel !== undefined && requestedModel !== "" && !isMediaModelId(requestedModel)) {
+      return Promise.reject(new MediaGenerationError("invalid_input"));
+    }
+    const model = requestedModel || this.options.imageModel;
     if (!model) return Promise.reject(new MediaGenerationError("unsupported"));
+    const size = aspectRatioToImageSize(input.aspectRatio);
     return requestImagesApiImage(
       {
         ...this.options,
         endpoint: `${this.baseUrl}/images`,
         model,
-        ...input,
-        extraBody: this.routing(),
+        prompt: input.prompt,
+        extraBody: {
+          ...this.routing(),
+          ...(size ? { size } : {}),
+        },
         costMicros: (usage) => (usage.cost === undefined ? undefined : costMicros(usage.cost)),
       },
       context,

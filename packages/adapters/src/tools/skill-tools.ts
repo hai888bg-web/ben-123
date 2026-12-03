@@ -216,6 +216,61 @@ export async function listAgentSkillRecords(prisma: PrismaClient, owner: SkillOw
   });
 }
 
+const BUILTIN_SKILL_PREFIX = "builtin:";
+
+/** The built-in skills every Space has, plus the stored skills this bot was granted. */
+export async function grantedAgentSkillRecords(
+  prisma: PrismaClient,
+  owner: { spaceId: string; userId: string; botId: string },
+  records: ReadonlyArray<SkillRecord & { id: string }>,
+): Promise<Array<SkillRecord & { id: string }>> {
+  const stored = records.filter((skill) => !skill.id.startsWith(BUILTIN_SKILL_PREFIX));
+  if (stored.length === 0) return [...records];
+  const grants = await prisma.botSkillGrant.findMany({
+    where: {
+      spaceId: owner.spaceId,
+      botId: owner.botId,
+      skillId: { in: stored.map((skill) => skill.id) },
+    },
+    select: { skillId: true },
+  });
+  const granted = new Set(grants.map((grant) => grant.skillId));
+  return records.filter(
+    (skill) => skill.id.startsWith(BUILTIN_SKILL_PREFIX) || granted.has(skill.id),
+  );
+}
+
+/**
+ * Reads a skill for one bot. The bot must belong to the Space and the account, and a grant must
+ * link this bot to this skill, so no bot reaches the Space's other skills or another Space's store.
+ * Built-in skills are product content every Space has, so they need no grant.
+ */
+export async function skillReadForBot(
+  prisma: PrismaClient,
+  owner: { spaceId: string; userId: string; botId: string },
+  input: SkillLookup & { file?: string },
+): Promise<Record<string, unknown>> {
+  const bot = await prisma.bot.findFirst({
+    where: { id: owner.botId, spaceId: owner.spaceId, userId: owner.userId },
+    select: { id: true },
+  });
+  if (!bot) return { error: "Skill not found." };
+  const rows = await prisma.agentSkill.findMany({
+    ...(await visibleSkillListQuery(prisma, owner)),
+    select: { id: true, name: true },
+  });
+  const match = matchSkill(mergeBuiltinSkills(builtinAgentSkillRecords(), rows), input);
+  if (!match) return { error: "Skill not found." };
+  if (!match.id.startsWith(BUILTIN_SKILL_PREFIX)) {
+    const grant = await prisma.botSkillGrant.findFirst({
+      where: { spaceId: owner.spaceId, botId: owner.botId, skillId: match.id },
+      select: { id: true },
+    });
+    if (!grant) return { error: "Skill not found." };
+  }
+  return skillReadFromTool(prisma, owner, input);
+}
+
 type SkillKey = Pick<AgentSkillRow, "id" | "name">;
 type SkillLookup = { skillId?: string; name?: string };
 

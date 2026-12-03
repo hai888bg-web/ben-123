@@ -33,6 +33,7 @@ import {
   createRunRuntime,
   createRunSandbox,
   createTicketChangeNotifier,
+  createUserDevicesLocalAiTransport,
   drainRuns,
   emailProviderConfigFromEnv,
   GraphileJobPublisher,
@@ -54,6 +55,8 @@ import {
   SpaceMemoryProviderResolver,
   sandboxProviderOptionsFromEnv,
   shutdownPiTelemetry,
+  startDuyReleaseWorker,
+  startHtgNativeDispatch,
   startServerFoundation,
   UserDevices,
   userDeviceForwardSecret,
@@ -120,10 +123,30 @@ async function main() {
   // Read per request by model connections; refuse a bad value at boot like the API does.
   openAiCompatAllowPublicHosts();
   const boardEvents = createBoardEvents(realtime);
+  const adminEmails = [process.env.RAKAZO_ADMIN_EMAILS ?? "", process.env.ADMIN_EMAILS ?? ""]
+    .join(",")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  const rawUserDevices = parseEnvFlag(
+    "USER_DEVICES_ENABLED",
+    process.env.USER_DEVICES_ENABLED,
+    true,
+  )
+    ? new UserDevices({
+        prisma,
+        forwardSecret: userDeviceForwardSecret(env.encryptionKey),
+        adminEmails,
+      })
+    : undefined;
+  const localAiGateway = createUserDevicesLocalAiTransport(rawUserDevices);
   const runtime =
     process.env.AGENT_RUNTIME === "scripted"
       ? new ScriptedAgentRuntime()
-      : new PiAgentRuntime({ sessionRoot: resolvePiSessionRoot(env.dataDir) });
+      : new PiAgentRuntime({
+          sessionRoot: resolvePiSessionRoot(env.dataDir),
+          localAiGateway,
+        });
   const sandboxProvider = resolveSandboxProvider(process.env);
   const sandboxOptions = sandboxProviderOptionsFromEnv(process.env);
   const memoryProviders = new SpaceMemoryProviderResolver(prisma, secrets);
@@ -218,7 +241,7 @@ async function main() {
     webOrigin: env.webOrigin,
   });
   const { executor, jobHandlers, messagingDelivery, teamChat } = createRunRuntime(env, connectors, {
-    pageRevisionRuntime: new PiAgentRuntime(),
+    pageRevisionRuntime: new PiAgentRuntime({ localAiGateway }),
     mediaGeneration,
     meetingWork: meetingProvider && meetings.work.bind(meetings),
     meetingCalendarSync:
@@ -244,21 +267,14 @@ async function main() {
       ? (id: string) => messagingInstallations.isActive(id)
       : undefined,
     cloudAgent,
+    localAiGateway,
     // Device sockets live in an API process; the worker forwards to whichever one holds it.
-    userDevices: withHostComputerScreen(
-      parseEnvFlag("USER_DEVICES_ENABLED", process.env.USER_DEVICES_ENABLED, true)
-        ? new UserDevices({
-            prisma,
-            forwardSecret: userDeviceForwardSecret(env.encryptionKey),
-          })
-        : undefined,
-      {
-        prisma,
-        sandboxKind: sandboxProvider,
-        url: sandboxOptions.hostComputerUrl,
-        token: sandboxOptions.hostComputerToken,
-      },
-    ),
+    userDevices: withHostComputerScreen(rawUserDevices, {
+      prisma,
+      sandboxKind: sandboxProvider,
+      url: sandboxOptions.hostComputerUrl,
+      token: sandboxOptions.hostComputerToken,
+    }),
     paymentWallet,
     realtime,
     stoppingSignal: shutdown.signal,
@@ -299,6 +315,8 @@ async function main() {
     { messagingDelivery, teamChat },
   );
   let stopHealth: (() => Promise<void>) | undefined;
+  let stopHtg: (() => Promise<void>) | undefined;
+  let stopDuyRelease: (() => Promise<void>) | undefined;
   let stopping = false;
   let stopped: Promise<void> | undefined;
   const stop = () =>
@@ -308,6 +326,8 @@ async function main() {
       stopStallWatch();
       try {
         await stopHealth?.();
+        await stopHtg?.();
+        await stopDuyRelease?.();
         await reconciler.stop();
         await jobHost.stop();
         await email?.drain?.();
@@ -379,6 +399,8 @@ async function main() {
   }
   if (stopping) return;
   reconciler.start();
+  stopHtg = startHtgNativeDispatch(prisma, jobs, shutdown.signal);
+  stopDuyRelease = startDuyReleaseWorker(env.dataDir, shutdown.signal);
   // Docker restarts an exited worker but not an unhealthy one. A runner that stays down while the
   // database answers gets a fresh process; during an outage the runner relaunches by itself, and
   // a restarted worker would only fail its startup against the same database.

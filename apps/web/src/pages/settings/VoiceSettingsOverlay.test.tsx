@@ -1417,3 +1417,95 @@ describe("the API key stays with the server URL it was typed for", () => {
     }
   });
 });
+
+it("saves a typed voice id via the Save button and keeps it on revisit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let storedVoiceId = "vbee_voice_1";
+  const providerId = "custom-tts";
+  const cred = {
+    ...fish,
+    id: "cred-custom-tts",
+    provider: providerId,
+    voiceId: storedVoiceId,
+    transcribe: false,
+  };
+  voice.catalog.mockReset().mockResolvedValue([
+    {
+      id: providerId,
+      name: "Custom TTS",
+      description: "",
+      transcribe: false,
+      freeformVoice: true,
+    },
+  ]);
+  voice.credentials
+    .mockReset()
+    .mockImplementation(async () => [{ ...cred, voiceId: storedVoiceId }]);
+  voice.status.mockReset().mockImplementation(async () => ({
+    configured: true,
+    ready: true,
+    transcribe: false,
+    provider: providerId,
+    voiceId: storedVoiceId,
+  }));
+  voice.voices.mockReset().mockResolvedValue([{ id: "vbee_voice_1", label: "Voice 1" }]);
+  voice.setVoice.mockReset().mockImplementation(async (input: { voiceId: string }) => {
+    storedVoiceId = input.voiceId;
+    return {
+      configured: true,
+      ready: true,
+      transcribe: false,
+      provider: providerId,
+      voiceId: input.voiceId,
+    };
+  });
+
+  const client = new QueryClient();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = async () => {
+    await act(async () => {
+      root.render(
+        withQueries(
+          <VoiceSettingsOverlay embedded scope="account" onClose={() => undefined} />,
+          client,
+        ),
+      );
+    });
+  };
+  try {
+    await render();
+    await vi.waitFor(() => expect(labelledInput(container, "Voice").value).toBe("vbee_voice_1"));
+
+    await act(async () => {
+      const input = labelledInput(container, "Voice");
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, " edge_en-GB-RyanNeural ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const saveButton = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Save",
+    );
+    expect(saveButton).toBeTruthy();
+    await act(async () => {
+      saveButton!.click();
+    });
+
+    expect(voice.setVoice).toHaveBeenCalledWith({
+      scope: "account",
+      voiceId: "edge_en-GB-RyanNeural",
+      provider: providerId,
+    });
+    expect(container.textContent).toContain("Saved.");
+
+    await act(async () => root.render(null));
+    await render();
+    expect(labelledInput(container, "Voice").value).toBe("edge_en-GB-RyanNeural");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    client.clear();
+    vi.unstubAllGlobals();
+  }
+});

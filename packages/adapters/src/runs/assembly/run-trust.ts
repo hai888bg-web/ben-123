@@ -178,7 +178,7 @@ export function createRunTrustLoaders(
       ),
     );
   };
-  // The owner's own words for this run: the message they sent (in Rakazo or their own chat app),
+  // The owner's own words for this run: the message they sent (in HT-Group or their own chat app),
   // or the instructions of the routine that started it, then what they typed into its cards. Never a bot, channel or webhook message,
   // or a tool result. These name the sites a run is given, and are all Auto Review sees of a new
   // site's run and of a memory save after outside content.

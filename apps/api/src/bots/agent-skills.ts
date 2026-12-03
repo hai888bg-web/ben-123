@@ -7,7 +7,7 @@ import {
   signalRenamedRoutines,
 } from "@rakazo/adapters";
 import type { Actor, AgentSkill, AgentSkillSource } from "@rakazo/contracts";
-import { UpdateAgentSkillInput } from "@rakazo/contracts";
+import { ENTERPRISE_ERROR_CODES, UpdateAgentSkillInput } from "@rakazo/contracts";
 import type { SkillSource } from "@rakazo/core";
 import {
   buildSkillMd,
@@ -39,6 +39,7 @@ import {
 import { z } from "zod";
 import { userAddedAvailability } from "../spaces/name-claims.js";
 import { signalOrganizationCapabilities } from "../spaces/organization-capabilities.js";
+import { isEmployeeActor } from "../threads/thread-target.js";
 
 type AgentSkillRow = {
   id: string;
@@ -60,13 +61,17 @@ function asSource(value: string): AgentSkillSource {
   return "user";
 }
 
-export function mapAgentSkill(row: AgentSkillRow, managedId?: string | null): AgentSkill {
+export function mapAgentSkill(
+  row: AgentSkillRow,
+  managedId?: string | null,
+  options?: { redactContent?: boolean },
+): AgentSkill {
   const source = asSource(row.source);
   return {
     id: row.id,
     name: row.name,
     description: row.description,
-    content: row.content,
+    content: options?.redactContent ? "" : row.content,
     source,
     ...(row.installId ? { installId: row.installId } : {}),
     readOnly:
@@ -270,6 +275,7 @@ export function createAgentSkillsService(
 
   return {
     async list(actor: Actor): Promise<Omit<AgentSkill, "content">[]> {
+      if (await isEmployeeActor(prisma, actor)) return [];
       const rows = await listAvailableRows(actor);
       const managedId = rows.some((row) => row.organizationId)
         ? await managedOrganizationId(prisma, actor)
@@ -281,6 +287,7 @@ export function createAgentSkillsService(
     },
 
     async listWithContent(actor: Actor): Promise<AgentSkill[]> {
+      if (await isEmployeeActor(prisma, actor)) return [];
       const rows = await listAvailableRows(actor);
       const managedId = rows.some((row) => row.organizationId)
         ? await managedOrganizationId(prisma, actor)
@@ -292,6 +299,13 @@ export function createAgentSkillsService(
     },
 
     async get(actor: Actor, input: { skillId?: string; name?: string }): Promise<AgentSkill> {
+      if (await isEmployeeActor(prisma, actor)) {
+        throw new ClientError(
+          "FORBIDDEN",
+          "Employees cannot access agent skills.",
+          ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+        );
+      }
       if (input.skillId?.startsWith("builtin:")) {
         const builtin = builtinCatalog().find((skill) => skill.id === input.skillId);
         if (!builtin) throw new IsolationError();
@@ -319,6 +333,13 @@ export function createAgentSkillsService(
         organization?: boolean;
       },
     ): Promise<AgentSkill> {
+      if (await isEmployeeActor(prisma, actor)) {
+        throw new ClientError(
+          "FORBIDDEN",
+          "Employees cannot modify agent skills.",
+          ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+        );
+      }
       const resolved = resolveSkillContent(input);
       if (builtinCatalog().some((s) => s.name.toLowerCase() === resolved.name.toLowerCase())) {
         throw new ORPCError("CONFLICT", { message: "A skill with that name already exists." });
@@ -360,6 +381,13 @@ export function createAgentSkillsService(
     },
 
     async update(actor: Actor, input: UpdateAgentSkillInput): Promise<AgentSkill> {
+      if (await isEmployeeActor(prisma, actor)) {
+        throw new ClientError(
+          "FORBIDDEN",
+          "Employees cannot modify agent skills.",
+          ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+        );
+      }
       if (input.file !== undefined) {
         const validated = UpdateAgentSkillInput.safeParse(input);
         if (!validated.success || !validated.data.file) {
@@ -449,6 +477,13 @@ export function createAgentSkillsService(
     },
 
     async remove(actor: Actor, skillId: string): Promise<{ ok: true }> {
+      if (await isEmployeeActor(prisma, actor)) {
+        throw new ClientError(
+          "FORBIDDEN",
+          "Employees cannot modify agent skills.",
+          ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+        );
+      }
       const existing = await visible(actor, skillId);
       if (isSkillReadOnly(asSource(existing.source) as SkillSource)) {
         throw new ORPCError("BAD_REQUEST", { message: "Builtin and plugin skills are read-only." });

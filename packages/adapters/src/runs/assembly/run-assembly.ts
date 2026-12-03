@@ -21,7 +21,11 @@ import { connectRun, loadRunRecords, loadSavedTurn } from "./run-assembly-record
 import { loadModelFallbacks } from "./run-model-fallbacks.js";
 
 /** Undefined when setup ended the run or handed it back, so there is no turn to run. */
-export async function assembleRunTurn(services: RunExecutorServices, hold: RunHold) {
+export async function assembleRunTurn(
+  services: RunExecutorServices,
+  hold: RunHold,
+  options: { admissionVerified?: boolean } = {},
+) {
   const saved = await loadSavedTurn(services, hold);
   const records = await loadRunRecords(services, hold, { saved });
   const connected = await connectRun(services, hold, { records });
@@ -97,6 +101,7 @@ export async function assembleRunTurn(services: RunExecutorServices, hold: RunHo
     capabilities,
     tools,
     ctx,
+    admissionVerified: options.admissionVerified,
     meetingContext: recentMeetingContext(
       meetings,
       tools.tools.some(({ name }) => name === READ_MEETING_TRANSCRIPT),

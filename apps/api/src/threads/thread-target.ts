@@ -8,6 +8,7 @@ import type {
 import { notifyMemberMessage, wakeRun } from "@rakazo/adapters";
 import type { Actor, GroupMember, MessageBlock, ReplyPreview } from "@rakazo/contracts";
 import {
+  ENTERPRISE_ERROR_CODES,
   GROUP_MEMBER_MIN,
   MessageBlock as MessageBlockSchema,
   resolveBotAvatarSet,
@@ -15,6 +16,7 @@ import {
 import {
   ACTIVE_RUN_STATUSES,
   BACKGROUND_HELPER_TRIGGER,
+  ClientError,
   callIdFromClientNonce,
   isConversationalRun,
   isQuestionAskBlock,
@@ -39,9 +41,12 @@ import {
   eligibleWaitingTextAnswer,
   findTextAnswerableAsks,
   IsolationError,
+  listGrantedBotIdsForUser,
   loadMessageAuthor,
   lockSpaceGroup,
   retireWaitingQuestionInTransaction,
+  runAsSystem,
+  runAsTenant,
   runHoldsChat,
   SpaceDeletionInProgressError,
   spaceTakesWork,
@@ -389,16 +394,252 @@ export function sendTargetBotIds(
   return groupSendTargets(target.members, input, replied).botIds;
 }
 
+export type EmployeeEnterpriseAccess = {
+  role?: string;
+  isEmployee?: boolean;
+  organizationId?: string | null;
+};
+
+/**
+ * Chế độ mở không gian làm việc cho nhân viên: cho phép nhân viên chat, tạo Bot, dùng Routine/Artifact
+ * và cắm API Key trong Space riêng của mình (vẫn giữ nguyên khóa `/admin/*`, License Gate và Token Quota).
+ */
+export const EMPLOYEE_OPEN_WORKSPACE = true;
+
+export function isEmployeeRoleContext(enterprise?: EmployeeEnterpriseAccess | null): boolean {
+  if (EMPLOYEE_OPEN_WORKSPACE) return false;
+  if (!enterprise) return false;
+  return Boolean(
+    enterprise.isEmployee || enterprise.role === "employee" || enterprise.role === "reviewer",
+  );
+}
+
+export function assertNotEmployee(
+  enterprise?: EmployeeEnterpriseAccess | null,
+  message = "This action is not available for employee or reviewer accounts.",
+): void {
+  if (EMPLOYEE_OPEN_WORKSPACE) return;
+  if (isEmployeeRoleContext(enterprise)) {
+    throw new ClientError("FORBIDDEN", message, ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN);
+  }
+}
+
+function envAdminEmailSet(): Set<string> {
+  return new Set(
+    (process.env.RAKAZO_ADMIN_EMAILS ?? "")
+      .split(/[\s,]+/)
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+export async function isEmployeeActor(
+  prisma: PrismaClient,
+  actor: Pick<Actor, "userId" | "spaceId">,
+): Promise<boolean> {
+  if (!prisma?.employeeLicense?.findFirst) return false;
+  return runAsSystem("check employee actor role", async () => {
+    const adminEmails = envAdminEmailSet();
+    if (adminEmails.size > 0 && prisma.user?.findUnique) {
+      const user = await prisma.user.findUnique({
+        where: { id: actor.userId },
+        select: { email: true, emailVerified: true },
+      });
+      if (user?.emailVerified && adminEmails.has(user.email.trim().toLowerCase())) {
+        return false;
+      }
+    }
+    let spaceOrgId: string | null = null;
+    if (actor.spaceId && prisma.space?.findUnique) {
+      const space = await prisma.space.findUnique({
+        where: { id: actor.spaceId },
+        select: { organizationId: true },
+      });
+      spaceOrgId = space?.organizationId ?? null;
+    }
+    const license =
+      (spaceOrgId
+        ? await prisma.employeeLicense.findFirst({
+            where: { userId: actor.userId, organizationId: spaceOrgId },
+            select: { systemRole: true },
+          })
+        : null) ??
+      (await prisma.employeeLicense.findFirst({
+        where: { userId: actor.userId },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { systemRole: true },
+      }));
+    if (!license) return false;
+    return license.systemRole === "EMPLOYEE" || license.systemRole === "REVIEWER";
+  });
+}
+
+export async function resolveEmployeeOrganizationId(
+  prisma: PrismaClient,
+  actor: Pick<Actor, "userId" | "spaceId">,
+  enterprise?: EmployeeEnterpriseAccess | null,
+): Promise<string | null> {
+  if (enterprise?.organizationId) return enterprise.organizationId;
+  if (!prisma?.employeeLicense?.findFirst) return null;
+  return runAsSystem("resolve employee enterprise organization", async () => {
+    let spaceOrgId: string | null = null;
+    if (actor.spaceId && prisma.space?.findUnique) {
+      const space = await prisma.space.findUnique({
+        where: { id: actor.spaceId },
+        select: { organizationId: true },
+      });
+      spaceOrgId = space?.organizationId ?? null;
+    }
+    const license =
+      (spaceOrgId
+        ? await prisma.employeeLicense.findFirst({
+            where: { userId: actor.userId, organizationId: spaceOrgId },
+            select: { organizationId: true },
+          })
+        : null) ??
+      (await prisma.employeeLicense.findFirst({
+        where: { userId: actor.userId },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { organizationId: true },
+      }));
+    return license?.organizationId ?? spaceOrgId;
+  });
+}
+
+export async function listEmployeeGrantedBotIds(
+  prisma: PrismaClient,
+  actor: Pick<Actor, "userId" | "spaceId">,
+  enterprise?: EmployeeEnterpriseAccess | null,
+): Promise<string[]> {
+  const organizationId = await resolveEmployeeOrganizationId(prisma, actor, enterprise);
+  if (!organizationId || !prisma?.departmentBotGrant?.findMany) return [];
+  return runAsSystem("list granted department bots for employee", () =>
+    listGrantedBotIdsForUser(prisma, { organizationId, userId: actor.userId }),
+  );
+}
+
+export async function listEmployeeGrantedBotsMeta(
+  prisma: PrismaClient,
+  actor: Pick<Actor, "userId" | "spaceId">,
+  enterprise?: EmployeeEnterpriseAccess | null,
+): Promise<Array<{ id: string; spaceId: string; name: string; spaceName: string }>> {
+  const organizationId = await resolveEmployeeOrganizationId(prisma, actor, enterprise);
+  if (!organizationId || !prisma?.departmentBotGrant?.findMany || !prisma?.bot?.findMany) {
+    return [];
+  }
+  return runAsSystem("load granted department bots across organization spaces", async () => {
+    const grantedBotIds = await listGrantedBotIdsForUser(prisma, {
+      organizationId,
+      userId: actor.userId,
+    });
+    if (grantedBotIds.length === 0) return [];
+    const rows = await prisma.bot.findMany({
+      where: {
+        id: { in: grantedBotIds },
+        archivedAt: null,
+        space: { organizationId, deletingAt: null },
+      },
+      select: {
+        id: true,
+        spaceId: true,
+        name: true,
+        space: { select: { name: true } },
+      },
+      orderBy: [{ pinned: "desc" }, { position: "asc" }, { createdAt: "asc" }],
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      spaceId: row.spaceId,
+      name: row.name,
+      spaceName: row.space.name,
+    }));
+  });
+}
+
+export async function resolveEmployeeBotAccess(
+  prisma: PrismaClient,
+  actor: Pick<Actor, "userId" | "spaceId">,
+  enterprise: EmployeeEnterpriseAccess | null | undefined,
+  botId: string,
+  options: { includeArchived?: boolean } = {},
+): Promise<{ botId: string; spaceId: string }> {
+  // Cho phép nhân viên truy cập trực tiếp Bot thuộc Space riêng của chính mình.
+  if (EMPLOYEE_OPEN_WORKSPACE && actor.spaceId && typeof prisma?.bot?.findFirst === "function") {
+    const ownBot = await runAsSystem("resolve employee own space bot", () =>
+      prisma.bot.findFirst({
+        where: {
+          id: botId,
+          spaceId: actor.spaceId,
+          ...(options.includeArchived ? {} : { archivedAt: null }),
+          space: { deletingAt: null },
+        },
+        select: { id: true, spaceId: true },
+      }),
+    );
+    if (ownBot) return { botId: ownBot.id, spaceId: ownBot.spaceId };
+  }
+  const organizationId = await resolveEmployeeOrganizationId(prisma, actor, enterprise);
+  if (!organizationId) {
+    throw new ClientError(
+      "FORBIDDEN",
+      "You do not have access to this bot.",
+      ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+    );
+  }
+  return runAsSystem("verify employee department grant for bot", async () => {
+    const hasGrantTable = Boolean(
+      (prisma as { departmentBotGrant?: { findMany?: unknown } }).departmentBotGrant?.findMany,
+    );
+    const grantedBotIds = hasGrantTable
+      ? await listGrantedBotIdsForUser(prisma, { organizationId, userId: actor.userId })
+      : [];
+    if (!grantedBotIds.includes(botId)) {
+      throw new ClientError(
+        "FORBIDDEN",
+        "You do not have access to this bot.",
+        ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+      );
+    }
+    const bot = await prisma.bot.findFirst({
+      where: {
+        id: botId,
+        ...(options.includeArchived ? {} : { archivedAt: null }),
+        space: { organizationId, deletingAt: null },
+      },
+      select: { id: true, spaceId: true },
+    });
+    if (!bot) throw new IsolationError();
+    return { botId: bot.id, spaceId: bot.spaceId };
+  });
+}
+
 export async function resolveThreadTarget(
   prisma: PrismaClient,
   actor: Actor,
   input: { botId?: string; groupId?: string },
-  options: { includeArchived?: boolean } = {},
+  options: { includeArchived?: boolean; enterprise?: EmployeeEnterpriseAccess } = {},
 ): Promise<ThreadTarget> {
   const repos = createRepos(prisma);
   const groupRepos = createGroupRepos(prisma);
+  const employee =
+    options.enterprise !== undefined
+      ? isEmployeeRoleContext(options.enterprise)
+      : await isEmployeeActor(prisma, actor);
   if (input.botId) {
-    const bot = await repos.getBot(actor, input.botId, options);
+    const botId = input.botId;
+    const bot = employee
+      ? await (async () => {
+          const { spaceId } = await resolveEmployeeBotAccess(
+            prisma,
+            actor,
+            options.enterprise ?? { isEmployee: true },
+            botId,
+            options,
+          );
+          const targetActor = spaceId !== actor.spaceId ? { ...actor, spaceId } : actor;
+          return runAsTenant(targetActor, () => repos.getBot(targetActor, botId, options));
+        })()
+      : await repos.getBot(actor, botId, options);
     if (!bot.thread) throw new IsolationError();
     return {
       kind: "bot",
@@ -416,6 +657,18 @@ export async function resolveThreadTarget(
       color: member.bot.color,
       avatarSet: resolveBotAvatarSet(member.bot.avatarSet),
     }));
+    if (employee) {
+      const granted = new Set(
+        await listEmployeeGrantedBotIds(prisma, actor, options.enterprise ?? { isEmployee: true }),
+      );
+      if (members.some((member) => !granted.has(member.botId))) {
+        throw new ClientError(
+          "FORBIDDEN",
+          "You do not have access to all bots in this group.",
+          ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+        );
+      }
+    }
     return {
       kind: "group",
       groupId: group.id,

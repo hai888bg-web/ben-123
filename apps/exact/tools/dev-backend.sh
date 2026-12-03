@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A throwaway Rakazo API for developing this app: its own Postgres container, scripted bot
+# A throwaway HT-Group API for developing this app: its own Postgres container, scripted bot
 # replies, no model key, no billing. Ctrl-C stops the API; the container is removed with it.
 #   apps/exact/tools/dev-backend.sh [--connectors] [port] [postgres-port] [container]
 # The defaults are 3140, 54340 and rakazo-exact-dev-postgres; name others to run a second copy.

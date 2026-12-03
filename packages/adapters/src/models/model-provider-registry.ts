@@ -7,6 +7,7 @@ import type {
 } from "@rakazo/contracts";
 import { bestEffort } from "@rakazo/logging";
 import type { MediaModelList } from "../media/media-models.js";
+import type { LocalAiGatewayTransport } from "../network/local-ai-gateway-fetch.js";
 import {
   ANTIGRAVITY_CLI_CREDENTIAL_SOURCE,
   ANTIGRAVITY_CLI_PROVIDER_ID,
@@ -23,12 +24,16 @@ import {
   OPENAI_IMAGE_MODELS,
   OpenAIMediaGenerationProvider,
 } from "../providers/media/openai/openai-media.js";
+import {
+  COMPATIBLE_DEFAULT_IMAGE_MODELS,
+  OpenAICompatibleMediaGenerationProvider,
+} from "../providers/media/openai-compatible/openai-compatible-media.js";
 import { OpenRouterMediaGenerationProvider } from "../providers/media/openrouter/openrouter-media.js";
 import { openRouterMediaModels } from "../providers/media/openrouter/openrouter-media-models.js";
 import { OpenRouterUsageLookup } from "./endpoints/openrouter-usage.js";
 
 /**
- * What Rakazo knows about a model provider beyond the model registry it runs on. A provider
+ * What HT-Group knows about a model provider beyond the model registry it runs on. A provider
  * without an entry is used exactly as the registry describes it.
  */
 export interface ModelProviderDefinition {
@@ -62,7 +67,7 @@ export interface ModelProviderDefinition {
     /** Resolved when a request is made, so the environment cannot report them up front. */
     resolvedAtRequest?: boolean;
   };
-  /** Subscription sign-in Rakazo offers. */
+  /** Subscription sign-in HT-Group offers. */
   signIn?: {
     mode: ModelOAuthSignInMode;
     loginLabel: string;
@@ -86,6 +91,15 @@ export interface ModelProviderDefinition {
       imageModel?: string;
       videoModel?: string;
     }): MediaGenerationProvider;
+    /** Builds a media provider from a user-configured compatible gateway endpoint. */
+    createCompatible?(connection: {
+      baseUrl: string;
+      apiKey?: string;
+      headers?: Record<string, string>;
+      imageModel?: string;
+      videoModel?: string;
+      localAiGateway?: LocalAiGatewayTransport;
+    }): MediaGenerationProvider;
   };
 }
 
@@ -96,6 +110,10 @@ const unauthorized = async (response: Response) =>
 const openAIImages: MediaModelList = {
   defaultModel: OPENAI_IMAGE_MODELS[0]!,
   models: async () => OPENAI_IMAGE_MODELS.map(({ id, label }) => ({ id, label })),
+};
+const openAICompatibleImages: MediaModelList = {
+  defaultModel: COMPATIBLE_DEFAULT_IMAGE_MODELS[0]!,
+  models: async () => COMPATIBLE_DEFAULT_IMAGE_MODELS.map(({ id, label }) => ({ id, label })),
 };
 const openRouterImages: MediaModelList = {
   defaultModel: { id: "openai/gpt-image-2", label: "OpenAI: GPT Image 2" },
@@ -113,7 +131,27 @@ const subscriptionNames = {
 
 export const modelProviders = {
   local: { requiresHostConfiguration: true },
-  "openai-compatible": { preserveModelOrder: true },
+  "openai-compatible": {
+    displayName: "OpenAI-HT-Group",
+    preserveModelOrder: true,
+    media: {
+      images: openAICompatibleImages,
+      create: ({ apiKey, imageModel }) =>
+        new OpenAIMediaGenerationProvider({
+          apiKey,
+          imageModel: imageModel ?? openAICompatibleImages.defaultModel.id,
+        }),
+      createCompatible: ({ baseUrl, apiKey, headers, imageModel, localAiGateway }) =>
+        new OpenAICompatibleMediaGenerationProvider({
+          baseUrl,
+          apiKey,
+          headers,
+          imageModel,
+          defaultImageModel: !imageModel,
+          localAiGateway,
+        }),
+    },
+  },
   "openai-codex": {
     displayName: "OpenAI Codex",
     subscriptionName: subscriptionNames.codex.message,
@@ -125,7 +163,7 @@ export const modelProviders = {
       loginLabel: "Sign in with ChatGPT",
       hint: "ChatGPT Plus/Pro",
       billing:
-        "Sign in with ChatGPT Plus or Pro. Uses your OpenAI subscription. Rakazo does not pay.",
+        "Sign in with ChatGPT Plus or Pro. Uses your OpenAI subscription. HT-Group does not pay.",
       setup: {
         label: "Turn on device code sign-in in ChatGPT security settings",
         url: "https://chatgpt.com/#settings/Security",
@@ -210,7 +248,8 @@ export const modelProviders = {
       mode: "device-code",
       loginLabel: "Sign in with GitHub Copilot",
       hint: "Copilot",
-      billing: "Sign in with GitHub Copilot. Uses your Copilot subscription. Rakazo does not pay.",
+      billing:
+        "Sign in with GitHub Copilot. Uses your Copilot subscription. HT-Group does not pay.",
     },
   },
   xai: {
@@ -218,7 +257,8 @@ export const modelProviders = {
       mode: "device-code",
       loginLabel: "Sign in with SuperGrok or X Premium",
       hint: "SuperGrok / key",
-      billing: "Sign in with SuperGrok or X Premium, or paste an xAI API key. Rakazo does not pay.",
+      billing:
+        "Sign in with SuperGrok or X Premium, or paste an xAI API key. HT-Group does not pay.",
     },
   },
   deepseek: {

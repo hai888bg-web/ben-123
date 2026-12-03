@@ -285,7 +285,7 @@ describe("importing several Grok Bots at once", () => {
   });
 });
 
-describe("a Rakazo bot's export", () => {
+describe("a HT-Group bot's export", () => {
   it("keeps its color, avatar set and every schedule of a routine, paused", async () => {
     const createBot = vi.fn<AgentImportServices["createBot"]>(async (_actor, request) => {
       await request.seed(fakeDb(), bot.id);
@@ -342,7 +342,7 @@ describe("a Rakazo bot's export", () => {
   });
 });
 
-describe("a batch of Rakazo exports", () => {
+describe("a batch of HT-Group exports", () => {
   it("refuses a bot with no name, as a single create would, and creates the others", async () => {
     const exported = (name: string) => [
       {

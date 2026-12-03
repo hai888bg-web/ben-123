@@ -24,6 +24,14 @@ import {
 } from "../../tools/schedule-tools.js";
 import { SKILL_TOOL_NAMES } from "../../tools/skill-tools.js";
 import {
+  PRIVATE_DUY_CHANNELS_TOOL,
+  PRIVATE_EDITOR_TOOL,
+  PRIVATE_HTG_STATUS_TOOL,
+  PRIVATE_HTG_SUBMIT_TOOL,
+  PRIVATE_NARRATION_VOICE_TOOL,
+  PRIVATE_TRANG_TOOL,
+} from "./private-workflow-tool-names.js";
+import {
   backgroundRunToolUnavailableReason,
   createdRunToolUnavailableReason,
   disabledBuiltinToolUnavailableReason,
@@ -33,6 +41,9 @@ import {
 import { USER_COMPUTER_SCREEN_TOOLS, USER_COMPUTER_TOOLS } from "./run-tools-user-computer.js";
 
 export const READ_ONLY_AGENT_TOOLS = new Set([
+  PRIVATE_EDITOR_TOOL,
+  PRIVATE_TRANG_TOOL,
+  PRIVATE_HTG_STATUS_TOOL,
   "computer_observe",
   "list_files",
   "list_fleet",
@@ -82,7 +93,15 @@ const EMAIL_INBOX_TOOL_NAMES = new Set(["read_email", "delete_email"]);
 /** Offered only to a user who connected a wallet. */
 const PURCHASE_TOOL_NAMES = new Set(["request_purchase", "purchase_status", "paid_request"]);
 
-export const BUILTIN_AGENT_TOOL_NAMES = new Set(builtinAgentTools.map((tool) => tool.name));
+export const BUILTIN_AGENT_TOOL_NAMES = new Set([
+  ...builtinAgentTools.map((tool) => tool.name),
+  PRIVATE_EDITOR_TOOL,
+  PRIVATE_TRANG_TOOL,
+  PRIVATE_HTG_STATUS_TOOL,
+  PRIVATE_HTG_SUBMIT_TOOL,
+  PRIVATE_DUY_CHANNELS_TOOL,
+  PRIVATE_NARRATION_VOICE_TOOL,
+]);
 const BUILTIN_REASON_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...BUILTIN_AGENT_TOOL_NAMES,
   ...agentConnectionTools.map((tool) => tool.name),

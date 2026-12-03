@@ -19,6 +19,7 @@ import { useSpaceBootstrap, useSpaceRoster } from "./use-space-roster";
 
 const state = vi.hoisted(() => ({
   space: "personal",
+  employeeEdition: false,
   /** Whether the browser's storage accepts a newly selected space. */
   storageWritable: true,
   take: vi.fn(),
@@ -27,6 +28,11 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@lingui/react/macro", () => ({
   useLingui: () => ({ t: (parts: TemplateStringsArray) => parts.join("") }),
+}));
+vi.mock("../../../lib/enterprise/edition", () => ({
+  get IS_EMPLOYEE_EDITION() {
+    return state.employeeEdition;
+  },
 }));
 vi.mock("../../../lib/bootstrap", () => ({
   takeInitialBootstrap: state.take,
@@ -60,6 +66,7 @@ let server: Record<string, { bots: string[]; groups: string[] }>;
 let root: Root;
 let shell: {
   me: Me | null | undefined;
+  firstBotDue: boolean;
   signals: RosterSignals;
   refreshBots: () => Promise<void>;
   navigate: NavigateFunction;
@@ -159,6 +166,7 @@ function SpaceShell() {
   }, [openSpaceChat]);
   shell = {
     me: roster.bootstrapMe,
+    firstBotDue: roster.firstBotDue,
     signals,
     refreshBots: roster.refreshBots,
     navigate,
@@ -295,6 +303,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   state.space = "personal";
+  state.employeeEdition = false;
   state.storageWritable = true;
   server = {
     personal: { bots: ["home", "errands"], groups: [] },
@@ -516,6 +525,16 @@ describe("a first load that sends an empty space to onboarding", () => {
     });
     expect(window.location.pathname).toBe("/onboarding");
     expect(pageShown).toBe("onboarding");
+  });
+});
+
+describe("a new employee with no bots", () => {
+  it("stays in the workspace and offers first bot creation instead of onboarding", async () => {
+    state.employeeEdition = true;
+    server.personal = { bots: [], groups: [] };
+    await openApp("/app");
+    expect(window.location.pathname).toBe("/app");
+    expect(shell.firstBotDue).toBe(false);
   });
 });
 

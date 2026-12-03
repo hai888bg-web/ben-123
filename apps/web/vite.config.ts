@@ -39,6 +39,14 @@ export default defineConfig(({ command, mode }) => {
   // leave the last one's list.
   let proxyHosts: readonly string[] | true = [];
   const proxy = apiProxy(api, () => proxyHosts);
+  const operatorConsoleTarget = process.env.RAKAZO_OPERATOR_CONSOLE_TARGET;
+  if (operatorConsoleTarget) {
+    proxy["^/duy-youtube(?:/|$)"] = {
+      target: operatorConsoleTarget,
+      changeOrigin: false,
+      ws: false,
+    };
+  }
   return {
     build: {
       sourcemap: true,
@@ -54,7 +62,15 @@ export default defineConfig(({ command, mode }) => {
         },
       },
     },
-    define: { "import.meta.env.RAKAZO_BUILD": JSON.stringify(buildId) },
+    define: {
+      "import.meta.env.RAKAZO_BUILD": JSON.stringify(buildId),
+      "import.meta.env.VITE_APP_EDITION": JSON.stringify(
+        process.env.VITE_APP_EDITION ?? rootEnv.VITE_APP_EDITION ?? "admin",
+      ),
+      "import.meta.env.VITE_SERVER_URL": JSON.stringify(
+        process.env.VITE_SERVER_URL ?? rootEnv.VITE_SERVER_URL ?? "",
+      ),
+    },
     plugins: [
       // Rolldown pastes tldts's suffix trie into every charCodeAt call.
       dedupeTldtsTrie(),

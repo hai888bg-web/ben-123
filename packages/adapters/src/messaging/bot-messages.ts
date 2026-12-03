@@ -12,6 +12,7 @@ import {
   retry,
   sanitizeMessagingLabel,
 } from "@rakazo/core";
+import { privateSkillsRoot, readBoundedPrivateFile } from "@rakazo/core/node/private-skill-bundle";
 import type { PrismaClient } from "@rakazo/db";
 import {
   appendEventInTransaction,
@@ -162,7 +163,33 @@ export async function messageBot(
 
   // A tool call can be re-executed after a lease expiry, so a delivery has to be
   // replayable: without this the recipient is messaged twice and woken twice.
-  const deliveryKey = input.deliveryKey ? `bot-message:${input.deliveryKey}` : undefined;
+  // The explicitly assigned HTGroup coordinator sends one work request per
+  // recipient per run. The same DB nonce collapses even distinct model calls;
+  // result/status/question messages and every other bot retain usual behavior.
+  let coordinator = false;
+  if (intent === "request") {
+    try {
+      const policy = JSON.parse(
+        (
+          await readBoundedPrivateFile(privateSkillsRoot(), ".direct-workflows.json", 8192)
+        ).toString("utf8"),
+      );
+      coordinator =
+        policy?.version === 1 &&
+        policy.userId === run.userId &&
+        policy.spaceId === run.spaceId &&
+        policy.botId === run.botId &&
+        policy.botId === sender.id &&
+        Array.isArray(policy.routineIds);
+    } catch {
+      /* No exact operator policy: retain ordinary delivery semantics. */
+    }
+  }
+  const deliveryKey = coordinator
+    ? `htg-dispatch:${run.id}:${target.id}`
+    : input.deliveryKey
+      ? `bot-message:${input.deliveryKey}`
+      : undefined;
   const replayed = () =>
     ({
       ok: true as const,

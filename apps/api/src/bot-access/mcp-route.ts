@@ -51,7 +51,15 @@ async function answer(run: () => Promise<Record<string, unknown>>): Promise<Tool
   } catch (error) {
     const failure = publicApiFailure(error);
     if (!failure) throw error;
-    return { content: [{ type: "text", text: failure.message }], isError: true };
+    return {
+      content: [
+        {
+          type: "text",
+          text: failure.code ? `[${failure.code}] ${failure.message}` : failure.message,
+        },
+      ],
+      isError: true,
+    };
   }
 }
 
@@ -117,7 +125,15 @@ export function mountMcpRoute(app: Hono, access: BotAccess, oauth?: McpOAuthAcce
       const failure = publicApiFailure(error);
       if (!failure) throw error;
       return c.json(
-        { jsonrpc: "2.0", error: { code: -32001, message: failure.message }, id: null },
+        {
+          jsonrpc: "2.0",
+          error: {
+            code: -32001,
+            message: failure.message,
+            ...(failure.code ? { data: { code: failure.code } } : {}),
+          },
+          id: null,
+        },
         failure.status as 401,
         {
           ...(failure.status === 401 ? { "www-authenticate": 'Bearer realm="rakazo"' } : {}),

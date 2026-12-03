@@ -52,7 +52,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   document.head.innerHTML =
     '<link rel="manifest" href="/site.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">';
-  document.title = "Rakazo";
+  document.title = "HT-Group";
   container = document.createElement("div");
   root = createRoot(container);
 });
@@ -81,7 +81,7 @@ async function open(path: string) {
   await vi.waitFor(() => expect(document.title).toBe("Trip plan"));
 }
 
-it("installs as the page itself, and gives Rakazo its manifest back on leaving", async () => {
+it("installs as the page itself, and gives HT-Group its manifest back on leaving", async () => {
   await open("/page/p1?space=s1");
   const manifest = document.head.querySelector('link[rel="manifest"]');
   expect(manifest?.getAttribute("href")).toBe("/api/v1/pages/p1/app.webmanifest?space=s1");
@@ -95,7 +95,7 @@ it("installs as the page itself, and gives Rakazo its manifest back on leaving",
   act(() => root.unmount());
   expect(manifest?.getAttribute("href")).toBe("/site.webmanifest");
   expect(manifest?.hasAttribute("crossorigin")).toBe(false);
-  expect(document.title).toBe("Rakazo");
+  expect(document.title).toBe("HT-Group");
 });
 
 it("offers Install once the browser can install the page", async () => {

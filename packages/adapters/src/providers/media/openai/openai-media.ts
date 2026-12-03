@@ -7,7 +7,9 @@ import type {
 } from "@rakazo/adapter-kit";
 import { MediaGenerationError } from "@rakazo/adapter-kit";
 import {
+  aspectRatioToImageSize,
   checkMediaModelId,
+  isMediaModelId,
   mediaBaseUrl,
   requestImagesApiImage,
 } from "../../../media/images-api.js";
@@ -63,14 +65,21 @@ export class OpenAIMediaGenerationProvider implements MediaGenerationProvider {
     this.pricesListed = { image: MODELS.has(options.imageModel), video: false };
   }
   generateImage(input: MediaGenerationInput, context: AdapterContext): Promise<GeneratedMedia> {
+    const requestedModel = input.model?.trim();
+    if (requestedModel !== undefined && requestedModel !== "" && !isMediaModelId(requestedModel)) {
+      return Promise.reject(new MediaGenerationError("invalid_input"));
+    }
+    const model = requestedModel || this.options.imageModel;
+    const size = aspectRatioToImageSize(input.aspectRatio);
     return requestImagesApiImage(
       {
         ...this.options,
         endpoint: this.endpoint,
-        model: this.options.imageModel,
-        ...input,
+        model,
+        prompt: input.prompt,
+        ...(size ? { extraBody: { size } } : {}),
         costMicros: (usage) => {
-          const rates = MODELS.get(this.options.imageModel);
+          const rates = MODELS.get(model);
           // A partial count would undercharge, so the image is then charged at its saved price.
           if (
             !rates?.outputToken ||

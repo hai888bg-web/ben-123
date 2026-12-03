@@ -33,6 +33,7 @@ import {
   rosterHasUndismissedRunError,
   rosterWorkStatusLabel,
 } from "../../../lib/chat/roster-status";
+import { IS_EMPLOYEE_EDITION } from "../../../lib/enterprise/edition";
 import type { BotsSidebarDensity } from "../../../lib/preferences/bots-sidebar-density-pref";
 import type { ChatMenuState } from "../chat/chat-context-menu";
 import { ChatMenu } from "../chat/chat-context-menu";
@@ -253,7 +254,11 @@ export function SidebarRoster({
             ) : null}
             <CollapsibleContent
               className={
-                tiles ? "grid grid-cols-3 gap-x-1 gap-y-2 pt-1 pb-2" : "flex flex-col gap-0.5"
+                tiles
+                  ? "grid grid-cols-3 gap-x-1 gap-y-2 pt-1 pb-2"
+                  : IS_EMPLOYEE_EDITION
+                    ? "flex flex-col gap-1.5"
+                    : "flex flex-col gap-0.5"
               }
             >
               {group.bots.map((item) => {
@@ -261,6 +266,7 @@ export function SidebarRoster({
                   (item.kind === "bot" && !inGroup && active?.id === item.chat.id) ||
                   (item.kind === "group" && inGroup && activeGroup?.id === item.chat.id);
                 const compact = botsSidebarDensity === "compact";
+                const employeeRosterRow = IS_EMPLOYEE_EDITION;
                 const workStatusLabel =
                   item.kind === "bot" ? rosterWorkStatusLabel(item.chat.status) : null;
                 const rowError =
@@ -301,7 +307,23 @@ export function SidebarRoster({
                     : item.kind === "group"
                       ? item.chat.members
                       : [];
-                const avatarSize = tiles ? 56 : mini ? 40 : compact ? 28 : 38;
+                const avatarSize = employeeRosterRow
+                  ? tiles
+                    ? item.kind === "bot"
+                      ? 31
+                      : 34
+                    : mini
+                      ? 24
+                      : compact
+                        ? 67
+                        : 91
+                  : tiles
+                    ? 56
+                    : mini
+                      ? 40
+                      : compact
+                        ? 28
+                        : 38;
                 const avatar =
                   item.kind === "bot" ? (
                     <BotAvatar
@@ -395,8 +417,12 @@ export function SidebarRoster({
                             : "w-full gap-3 rounded-xl px-2.5 py-[10px]"
                     } text-start ${
                       selected || rosterDropKey === rowDropKey
-                        ? "bg-sidebar-accent"
-                        : "group-hover/row:bg-accent"
+                        ? employeeRosterRow
+                          ? "bg-muted ring-1 ring-inset ring-foreground/20"
+                          : "bg-sidebar-accent"
+                        : employeeRosterRow
+                          ? "bg-muted group-hover/row:ring-1 group-hover/row:ring-inset group-hover/row:ring-foreground/10"
+                          : "group-hover/row:bg-accent"
                     }`}
                   >
                     {mini || tiles ? (
@@ -445,7 +471,7 @@ export function SidebarRoster({
                         {item.chat.name}
                       </span>
                     ) : null}
-                    {tiles && item.woke ? (
+                    {tiles && item.woke && !employeeRosterRow ? (
                       <span data-roster-woke className="text-label font-medium text-foreground/75">
                         <Trans>Woke</Trans>
                       </span>
@@ -456,7 +482,7 @@ export function SidebarRoster({
                             <span
                               dir="auto"
                               data-roster-bot-name={item.kind === "bot" ? "" : undefined}
-                              className={`max-w-full shrink-0 truncate text-body-sm text-foreground ${
+                              className={`max-w-full shrink-0 truncate text-foreground ${employeeRosterRow ? "text-body-lg" : "text-body-sm"} ${
                                 item.chat.unread ? "font-semibold" : "font-medium"
                               }`}
                             >
@@ -469,14 +495,14 @@ export function SidebarRoster({
                             ) : null}
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
-                            {item.woke ? (
+                            {item.woke && !employeeRosterRow ? (
                               <span
                                 data-roster-woke
                                 className="text-label font-medium text-foreground/75"
                               >
                                 <Trans>Woke</Trans>
                               </span>
-                            ) : !compact ? (
+                            ) : !compact && !employeeRosterRow ? (
                               <span
                                 data-roster-time
                                 className="text-label text-faint-foreground tabular-nums"
@@ -484,7 +510,7 @@ export function SidebarRoster({
                                 {formatRosterTime(item.chat.updatedAt)}
                               </span>
                             ) : null}
-                            {item.chat.unread ? (
+                            {item.chat.unread && !employeeRosterRow ? (
                               <span
                                 aria-hidden="true"
                                 data-roster-unread-dot
@@ -493,7 +519,7 @@ export function SidebarRoster({
                             ) : null}
                           </div>
                         </div>
-                        {compact ? (
+                        {employeeRosterRow ? null : compact ? (
                           compactStatusLabel ? (
                             <div
                               dir="auto"
@@ -576,7 +602,7 @@ export function SidebarRoster({
                                 {item.chat.name}
                               </span>
                             </span>
-                            {compactStatusLabel || previewLine ? (
+                            {!employeeRosterRow && (compactStatusLabel || previewLine) ? (
                               <span
                                 dir="auto"
                                 className={`line-clamp-2 text-body-sm ${

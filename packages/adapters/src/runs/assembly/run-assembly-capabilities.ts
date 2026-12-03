@@ -72,6 +72,17 @@ import {
   unavailableBuiltinToolReasons,
 } from "../tools/run-tool-selection.js";
 import { historyMyChatsAllowed } from "../tools/run-tools-memory.js";
+import {
+  privateEditorAllowed,
+  privateEditorDefinition,
+} from "../tools/run-tools-private-editor.js";
+import {
+  privateHtgRole,
+  privateHtgStatusDefinition,
+  privateHtgSubmitDefinition,
+  roleSpecificBuiltinToolsForBot,
+} from "../tools/run-tools-private-htg.js";
+import { privateTrangAllowed, privateTrangDefinition } from "../tools/run-tools-private-trang.js";
 import type { UserComputerState } from "../tools/run-tools-user-computer.js";
 import {
   hasScreenControl,
@@ -548,6 +559,12 @@ export async function resolveRunCapabilities(
   const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
   const pageBrowserAllowed = graphical && browser.describe().capabilities.page && !heldForTakeover;
   const disabledBuiltinTools = disabledBuiltinToolSet(bot.disabledBuiltinTools);
+  if (
+    parts.records.enterpriseRestricted &&
+    ((run.trigger === "routine" && run.routineId) || run.trigger === "bot_message")
+  ) {
+    disabledBuiltinTools.add("ask_user");
+  }
   const replyMode = runReplyMode(run.trigger, bot.replyMode, disabledBuiltinTools);
   const emailName = deps.inboundEmailDomain
     ? await deps.prisma.botEmailAddress.findUnique({
@@ -732,7 +749,37 @@ export async function selectRunTools(
     select: { id: true },
     take: 1,
   });
+  const sameOwnerRun =
+    !ownerComputerRoutine &&
+    !nonOwnerChatRun &&
+    !conversationThread.groupId &&
+    run.userId === bot.userId;
+  const htgRole = sameOwnerRun ? await privateHtgRole(run) : null;
   const builtins = [
+    ...(htgRole && !disabledBuiltinTools.has(privateHtgStatusDefinition.name)
+      ? [privateHtgStatusDefinition]
+      : []),
+    ...(htgRole && htgRole !== "Duy" && !disabledBuiltinTools.has(privateHtgSubmitDefinition.name)
+      ? [privateHtgSubmitDefinition]
+      : []),
+    ...(sameOwnerRun &&
+    !disabledBuiltinTools.has(privateTrangDefinition.name) &&
+    (await privateTrangAllowed(run))
+      ? [privateTrangDefinition]
+      : []),
+    ...(sameOwnerRun &&
+    !disabledBuiltinTools.has(privateEditorDefinition.name) &&
+    (await privateEditorAllowed(run))
+      ? [privateEditorDefinition]
+      : []),
+    ...roleSpecificBuiltinToolsForBot({
+      botName: bot.name,
+      ownerComputerRoutine,
+      nonOwnerChatRun,
+      groupId: conversationThread.groupId,
+      sameOwner: run.userId === bot.userId,
+      disabledBuiltinTools,
+    }),
     ...selectBuiltinToolsForRun({
       ticketBoardEnabled,
       // A call rings the bot's own person in its own app chat, and only once they set up a voice
@@ -768,8 +815,8 @@ export async function selectRunTools(
       voiceCall,
       // Every member already got a message that names nobody, so a handoff only repeats it.
       disabledBuiltinTools: groupReplyOptional
-        ? [...(bot.disabledBuiltinTools ?? []), "handoff_to_bot"]
-        : bot.disabledBuiltinTools,
+        ? [...disabledBuiltinTools, "handoff_to_bot"]
+        : [...disabledBuiltinTools],
       fleetManagement: bot.fleetManagement,
       hasTeammates: teammates.length > 0,
       hasGroups: otherGroups.length > 0,
@@ -852,7 +899,7 @@ export async function selectRunTools(
     {
       groupId: conversationThread.groupId,
       trigger: run.trigger,
-      disabledBuiltinTools: bot.disabledBuiltinTools,
+      disabledBuiltinTools: [...disabledBuiltinTools],
     },
     tools,
   );

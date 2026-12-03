@@ -665,7 +665,7 @@ describe("choosing Grok Bot files", () => {
   });
 });
 
-describe("choosing a Rakazo bot's export", () => {
+describe("choosing a HT-Group bot's export", () => {
   const exported = JSON.stringify({
     version: 1,
     exportedAt: "2026-11-20T09:00:00.000Z",
@@ -690,7 +690,7 @@ describe("choosing a Rakazo bot's export", () => {
   it("sends neither its files nor its history, and keeps its import key when chosen again", async () => {
     importPreview.mockResolvedValue({ ...plan, source: "rakazo" });
     importCreate.mockRejectedValue(new Error("server down"));
-    await open("Rakazo");
+    await open("HT-Group");
     await choose(exportFile("juniper-export.json"));
     await press("Create");
     await press("Back");
@@ -711,7 +711,7 @@ describe("choosing a Rakazo bot's export", () => {
   });
 
   it("lists two files with the same export as two bots, each with its own key", async () => {
-    await open("Rakazo");
+    await open("HT-Group");
     await choose(exportFile("juniper-export.json"), exportFile("juniper-export.json"));
     expect(
       container!.querySelectorAll('[data-testid="agent-import-grok-bots"] [role="checkbox"]'),
@@ -724,12 +724,15 @@ describe("choosing a Rakazo bot's export", () => {
 
   it("lists a file that holds no export with why, and imports the others", async () => {
     const made: string[] = [];
-    await open("Rakazo", <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />);
+    await open(
+      "HT-Group",
+      <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />,
+    );
     const notes = new File(["{}"], "notes.json", { type: "application/json", lastModified: 1 });
     Object.defineProperty(notes, "text", { value: () => Promise.resolve('{"title":"Notes"}') });
     await choose(exportFile("juniper-export.json"), notes);
     expect(container!.textContent).toContain("notes.json");
-    expect(container!.textContent).toContain("That isn't a bot export from Rakazo.");
+    expect(container!.textContent).toContain("That isn't a bot export from HT-Group.");
     importMany.mockResolvedValue([{ bot: { id: "a", name: "Juniper" } }]);
     await press("Import 1 bot");
     expect((importMany.mock.calls[0]![0] as { agents: unknown[] }).agents).toHaveLength(1);
@@ -739,7 +742,7 @@ describe("choosing a Rakazo bot's export", () => {
   });
 
   it("sends nothing while the ticked exports are more than one import takes", async () => {
-    await open("Rakazo");
+    await open("HT-Group");
     const big = JSON.stringify({
       ...JSON.parse(exported),
       memory: [{ path: "journal.md", content: "x".repeat(900_000) }],
@@ -787,7 +790,7 @@ describe("choosing a Rakazo bot's export", () => {
   it("never takes another export with the same file name, size and date for an imported one", async () => {
     // A later export of the same bot differs only in what an import leaves on the device.
     const later = JSON.stringify({ ...JSON.parse(exported), history: [] });
-    await open("Rakazo");
+    await open("HT-Group");
     await choose(fileOf("export.json", exported), fileOf("other.json", named("Finch")));
     importMany.mockResolvedValue([{ bot: { id: "a" } }, { bot: { id: "b" } }]);
     await press("Import 2 bots");
@@ -803,7 +806,10 @@ describe("choosing a Rakazo bot's export", () => {
     const made: string[] = [];
     importPreview.mockResolvedValue({ ...plan, source: "rakazo" });
     importCreate.mockResolvedValue({ id: "b" });
-    await open("Rakazo", <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />);
+    await open(
+      "HT-Group",
+      <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />,
+    );
     await choose(
       fileOf("wren.json", named("Wren")),
       fileOf("heron.json", named("Heron")),
@@ -828,7 +834,7 @@ describe("choosing a Rakazo bot's export", () => {
   });
 
   it("lists an export too large to send as refused, and imports the others", async () => {
-    await open("Rakazo");
+    await open("HT-Group");
     await choose(exportFile("juniper-export.json"), fileOf("big.json", withJournal(1_100_000)));
     expect(container!.textContent).toContain("big.json");
     expect(container!.textContent).toContain("This export is too large to import.");
@@ -839,7 +845,10 @@ describe("choosing a Rakazo bot's export", () => {
 
   it("stays open after a part while any bot is left, until Done", async () => {
     const made: string[] = [];
-    await open("Rakazo", <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />);
+    await open(
+      "HT-Group",
+      <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />,
+    );
     const big = withJournal(900_000);
     await choose(...Array.from({ length: 10 }, (_, index) => fileOf(`bot-${index}.json`, big)));
     for (const box of rakazoBoxes().slice(4)) await act(async () => box.click());
@@ -860,7 +869,10 @@ describe("choosing a Rakazo bot's export", () => {
     const made: string[] = [];
     importPreview.mockResolvedValue({ ...plan, source: "rakazo" });
     importCreate.mockResolvedValue({ id: "a", name: "Juniper" });
-    await open("Rakazo", <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />);
+    await open(
+      "HT-Group",
+      <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />,
+    );
     await choose(exportFile("juniper-export.json"), exportFile("juniper-export (1).json"));
     await press("Review Juniper");
     await press("Create");
@@ -879,18 +891,21 @@ describe("choosing a Rakazo bot's export", () => {
     const made: string[] = [];
     importPreview.mockResolvedValue({ ...plan, source: "rakazo" });
     importCreate.mockResolvedValue({ id: "a", name: "Juniper" });
-    await open("Rakazo", <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />);
+    await open(
+      "HT-Group",
+      <AgentImportForm onClose={noop} onCreated={(bot) => made.push(bot.id)} />,
+    );
     await choose(exportFile("juniper-export.json"), fileOf("notes.json", "{}"));
     await press("Review Juniper");
     await press("Create");
     expect(made).toEqual([]);
-    expect(container!.textContent).toContain("That isn't a bot export from Rakazo.");
+    expect(container!.textContent).toContain("That isn't a bot export from HT-Group.");
     await press("Done");
     expect(made).toEqual(["a"]);
   });
 
   it("names a single export too large to send, with why", async () => {
-    await open("Rakazo");
+    await open("HT-Group");
     await choose(fileOf("big.json", withJournal(1_100_000)));
     expect(container!.textContent).toContain("big.json");
     expect(container!.textContent).toContain("This export is too large to import.");
@@ -898,7 +913,7 @@ describe("choosing a Rakazo bot's export", () => {
   });
 
   it("asks for fewer files than one import can take, before reading any", async () => {
-    await open("Rakazo");
+    await open("HT-Group");
     const many = Array.from({ length: 101 }, (_, index) => exportFile(`bot-${index}.json`));
     await choose(...many);
     expect(container!.textContent).toContain("Choose at most 100 exports at a time.");

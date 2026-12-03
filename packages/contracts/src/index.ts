@@ -46,6 +46,8 @@ export * from "./computers/computer-command.js";
 export * from "./computers/terminal.js";
 export * from "./devices/paired-device.js";
 export * from "./devices/user-devices.js";
+export * from "./enterprise/enterprise.js";
+export * from "./enterprise/enterprise-ops.js";
 export * from "./experiments.js";
 export * from "./ids.js";
 export * from "./integrations/agent-import.js";

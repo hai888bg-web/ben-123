@@ -1,55 +1,19 @@
 import { ORPCError } from "@orpc/server";
 import {
-  accountVaultSpaces,
   archiveBot,
   carriedBotModelPin,
-  defaultVaultItemTitle,
-  forgetBotSecret,
   forgetPageShareSecrets,
   groupsRemovedByDeletingBot,
-  importedLoginValue,
-  isSecretAlreadySaved,
-  LoginAlreadySavedError,
-  listVaultItems,
-  listVaultItemUses,
-  newVaultItemName,
-  normalizeSecretDestination,
-  pageUrlOrigin,
-  refreshProviderLogins,
-  relabelVaultItem,
-  revealBotSecret,
-  SpaceVaultNotInUseError,
+  readBotNarrationVoiceConfig,
+  saveBotNarrationVoiceConfig,
   stopCancelledGroupRuns,
-  storeBotSecret,
   storeBotWebhookKey,
   switchBotComputer,
-  VaultFullError,
-  VaultItemRefusedError,
-  VaultRetryError,
   validateBotModelChange,
   wakeRun,
 } from "@rakazo/adapters";
-import type {
-  Actor,
-  Bot,
-  BotSecretMetadata,
-  SettingsScope,
-  VaultImportInput,
-  VaultImportReason,
-  VaultImportResult,
-  VaultPutInput,
-} from "@rakazo/contracts";
-import {
-  BotAvatarSetSchema,
-  BotSecretAuth,
-  botInboundPath,
-  botInboundUrl,
-  noneSkipped,
-  resolveBotAvatarSet,
-  VaultPolicy,
-  vaultImportLogin,
-  vaultImportOrigin,
-} from "@rakazo/contracts";
+import type { Actor, Bot } from "@rakazo/contracts";
+import { botInboundPath, botInboundUrl, resolveBotAvatarSet } from "@rakazo/contracts";
 import { ClientError, displayName } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import {
@@ -59,11 +23,9 @@ import {
   isRecordNotFound,
   recordSecurityEvent,
   restoreBotUnderComputerQuota,
-  runAsSystem,
-  settingsTarget,
   THREAD_LOCK_TRANSACTION_OPTIONS,
 } from "@rakazo/db";
-import { bestEffort, getLogger } from "@rakazo/logging";
+import { getLogger } from "@rakazo/logging";
 import { managedAppCatalog } from "../account/onboarding.js";
 import { requireIdentityConfirmation } from "../auth/identity-confirmation.js";
 import type { AgentImportServices } from "../bots/agent-import.js";
@@ -76,216 +38,31 @@ import {
 import { deleteAgentSecret, listAgentSecrets, putAgentSecret } from "../bots/agent-secrets.js";
 import { loadBotForRemoval } from "../bots/bot-removal.js";
 import { createBotFromTemplate, listBotTemplates } from "../bots/bot-templates.js";
+import {
+  assertEmployeeGroupAccess,
+  filterEmployeeGroups,
+  getEmployeeGrantedBotView,
+  listEmployeeGrantedBotsView,
+} from "../bots/enterprise-bot-roster.js";
 import { botIntroPrompt } from "../bots/hidden-turns.prompt.js";
 import {
   botEmailAddress,
   botEmailAddresses,
   claimBotEmailAddress,
 } from "../email/bot-email-address.js";
+import {
+  assertEmployeeBotSettingsAllowed,
+  assertEmployeeRouteAllowed,
+} from "../enterprise/license-gate.js";
 import type { RouterDeps } from "../router.js";
 import { resumeRoutinesAfterRestore } from "../routines/routine-resume.js";
 import { changedBotSettings } from "../telemetry/bot-setting-analytics.js";
 import { purgeClearedThreadMemory } from "../threads/thread-memory.js";
 import { loadMessagePage } from "../threads/thread-message-pages.js";
+import { assertNotEmployee, isEmployeeRoleContext } from "../threads/thread-target.js";
+import { botVaultRoutes } from "./bot-vault-routes.js";
 import type { RouterContext } from "./context.js";
 import { computerContext, modelSetup, THREAD_MESSAGE_PAGE_SIZE } from "./shared.js";
-
-function vaultScope(actor: Actor, vault?: SettingsScope, everySpace?: boolean) {
-  return {
-    userId: actor.userId,
-    spaceId: actor.spaceId,
-    vault,
-    ...(everySpace ? { everySpace } : {}),
-  };
-}
-
-/**
- * Save a vault item. One without a name is new and gets a free name from its title. One already
- * saved under the name keeps its value when none is given, so its title or note can change alone.
- */
-async function saveVaultCredential(
-  deps: RouterDeps,
-  scope: ReturnType<typeof vaultScope>,
-  input: Pick<
-    VaultPutInput,
-    "destination" | "value" | "title" | "note" | "policy" | "allBots" | "botIds" | "alsoOn"
-  >,
-) {
-  const { name } = input.destination;
-  const bots = { allBots: input.allBots, botIds: input.botIds };
-  if (input.value === undefined) {
-    if (!name) throw new ORPCError("BAD_REQUEST", { message: "A new item needs its value" });
-    const labels = {
-      title: input.title,
-      note: input.note,
-      policy: input.policy,
-      bots,
-      alsoOn: input.alsoOn,
-    };
-    if (!(await relabelVaultItem(deps.prisma, scope, name, labels))) {
-      throw new ORPCError("NOT_FOUND", { message: "Credential not found" });
-    }
-    return vaultItemDto(deps, scope, name);
-  }
-  const { value } = input;
-  // A pasted page URL is saved under its site. One with a username or password is left
-  // as typed, so the origin rule turns it down and the person can fix it.
-  const site = pageUrlOrigin(input.destination.origin, { allowUserinfo: false, maxLength: 2048 });
-  const store = (itemName: string, createOnly: boolean) =>
-    storeBotSecret({
-      prisma: deps.prisma,
-      secretStore: deps.secrets,
-      scope,
-      destination: { ...input.destination, name: itemName, ...(site ? { origin: site } : {}) },
-      plaintext: value,
-      title: input.title,
-      note: input.note,
-      policy: input.policy,
-      bots,
-      alsoOn: input.alsoOn,
-      createOnly,
-    });
-  if (name) {
-    await store(name, false);
-    return vaultItemDto(deps, scope, name);
-  }
-  const base = input.title || defaultVaultItemTitle(input.destination, value);
-  const fresh = await createVaultItem(deps, scope, base, input.destination.auth.type, (item) =>
-    store(item, true),
-  );
-  return vaultItemDto(deps, scope, fresh);
-}
-
-/**
- * A new item is named from its title. It is only ever created, so another save that took the
- * same name a moment earlier is never replaced; this one takes the next free name.
- */
-async function createVaultItem(
-  deps: RouterDeps,
-  scope: ReturnType<typeof vaultScope>,
-  base: string,
-  type: string,
-  store: (name: string) => Promise<unknown>,
-): Promise<string> {
-  for (let attempt = 0; ; attempt++) {
-    const fresh = await newVaultItemName(deps.prisma, scope, base, type);
-    try {
-      await store(fresh);
-      return fresh;
-    } catch (error) {
-      if (attempt >= 2 || !isSecretAlreadySaved(error)) throw error;
-    }
-  }
-}
-
-/** Save each login read from an export as a new item, one at a time under the vault lock. */
-async function importVaultLogins(
-  deps: RouterDeps,
-  actor: Actor,
-  input: VaultImportInput,
-): Promise<VaultImportResult> {
-  // Resolved here, so each event names the vault the logins went to.
-  const vault = await settingsTarget(deps.prisma, actor, "credentials", input.scope);
-  const scope = vaultScope(actor, vault);
-  const skipped = noneSkipped();
-  let added = 0;
-  const usernames = new Map<string, string>();
-  // Once a login doesn't fit, nor does any after it, so they are counted without asking again.
-  let full = false;
-  const notSaved: VaultImportResult["notSaved"] = [];
-  const skip = (index: number, reason: VaultImportReason) => {
-    skipped[reason]++;
-    notSaved.push({ index, reason });
-  };
-  for (const [index, row] of input.rows.entries()) {
-    // Read as a site the way the app reads an export, so the same site is found already saved.
-    const origin = vaultImportOrigin(row.origin);
-    if (!origin) skip(index, "notHttps");
-    else if (!row.password) skip(index, "noPassword");
-    else if (full) skip(index, "limit");
-    else {
-      const destination = { origin, auth: { type: "login" as const } };
-      try {
-        const plaintext = importedLoginValue(vaultImportLogin(row));
-        const base = row.title || defaultVaultItemTitle(destination, plaintext);
-        await createVaultItem(deps, scope, base, "login", (item) =>
-          storeBotSecret({
-            prisma: deps.prisma,
-            secretStore: deps.secrets,
-            scope,
-            destination: { ...destination, name: item },
-            plaintext,
-            title: row.title,
-            createOnly: true,
-            newLoginOnly: usernames,
-            expectedDefaultVault: input.scope === undefined ? vault : undefined,
-          }),
-        );
-        added++;
-        await recordSecurityEvent({
-          type: "credential.created",
-          userId: actor.userId,
-          spaceId: actor.spaceId,
-          metadata: { procedure: "vault.import", kind: "vault_credential", scope: vault },
-        });
-      } catch (error) {
-        if (error instanceof LoginAlreadySavedError) skip(index, "duplicate");
-        else if (error instanceof VaultFullError) {
-          full = true;
-          skip(index, "limit");
-        }
-        // No login can be saved here, or a saved one may be this one and can't be read for now:
-        // stop, as a retry is safe.
-        else if (error instanceof SpaceVaultNotInUseError || error instanceof VaultRetryError)
-          throw error;
-        else if (error instanceof VaultItemRefusedError) skip(index, "invalid");
-        else throw error;
-      }
-    }
-  }
-  return { added, skipped, notSaved };
-}
-
-async function vaultItemDto(
-  deps: RouterDeps,
-  scope: ReturnType<typeof vaultScope>,
-  name: string,
-): Promise<BotSecretMetadata> {
-  const [row] = await listVaultItems(deps.prisma, deps.secrets, scope, name);
-  if (!row) throw new ORPCError("CONFLICT", { message: "Credential was not saved" });
-  return botSecretMetadataDto(row);
-}
-
-function botSecretMetadataDto(
-  row: Awaited<ReturnType<typeof listVaultItems>>[number],
-): BotSecretMetadata {
-  const policy = VaultPolicy.catch("allow").parse(row.policy);
-  // Unreadable or no-longer-storable destinations become auth:null so the owner UI stays remove-only.
-  const parsed = BotSecretAuth.safeParse(row.auth);
-  let auth: BotSecretMetadata["auth"] = null;
-  if (parsed.success) {
-    try {
-      normalizeSecretDestination({ name: row.name, origin: row.origin, auth: parsed.data });
-      auth = parsed.data;
-    } catch {
-      auth = null;
-    }
-  }
-  return {
-    name: row.name,
-    origin: row.origin,
-    auth,
-    title: row.title,
-    note: row.note,
-    ...(row.preview ? { preview: row.preview } : {}),
-    policy,
-    allBots: row.allBots,
-    botIds: row.botIds,
-    ...(auth?.type === "login" ? { alsoOn: row.alsoOn ?? [] } : {}),
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
 
 /**
  * Creating a bot asks only for a name and a look, so one hidden-prompt turn greets the user and
@@ -346,15 +123,31 @@ export function botsRoutes(ctx: RouterContext) {
     ctx;
   return {
     bots: {
-      list: authed.bots.list.handler(async ({ context }) => repos.listBots(context.actor)),
-      listArchived: authed.bots.listArchived.handler(async ({ context }) =>
-        repos.listBots(context.actor, { archived: true }),
-      ),
+      list: authed.bots.list.handler(async ({ context }) => {
+        if (!isEmployeeRoleContext(context.enterprise)) {
+          return repos.listBots(context.actor);
+        }
+        return listEmployeeGrantedBotsView(deps, repos, context.actor, context.enterprise);
+      }),
+      listArchived: authed.bots.listArchived.handler(async ({ context }) => {
+        if (isEmployeeRoleContext(context.enterprise)) return [];
+        return repos.listBots(context.actor, { archived: true });
+      }),
       get: authed.bots.get.handler(async ({ context, input }) => {
+        if (isEmployeeRoleContext(context.enterprise)) {
+          return getEmployeeGrantedBotView(
+            deps,
+            repos,
+            context.actor,
+            context.enterprise,
+            input.botId,
+          );
+        }
         const found = await repos.getBotView(context.actor, input.botId);
         return { ...found, meetingsEnabled: await deps.meetings?.visible(context.actor, found.id) };
       }),
       create: authed.bots.create.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         // Older apps always send Original, which would pin every new bot to it.
         const { avatarSet: _ignored, ...request } = input;
         const bot = await repos.createBot(context.actor, request);
@@ -363,33 +156,44 @@ export function botsRoutes(ctx: RouterContext) {
         });
         return bot;
       }),
-      importPreview: authed.bots.importPreview.handler(async ({ context, input }) =>
-        previewAgentImport(agentImportServices as AgentImportServices, context.actor, input),
-      ),
+      importPreview: authed.bots.importPreview.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return previewAgentImport(agentImportServices as AgentImportServices, context.actor, input);
+      }),
       // An imported bot starts inert: no intro run, paused routines, unapproved servers.
-      importCreate: authed.bots.importCreate.handler(async ({ context, input }) =>
-        createImportedBot(agentImportServices, context.actor, input, context.signal),
-      ),
-      importMany: authed.bots.importMany.handler(async ({ context, input }) =>
-        createImportedBots(agentImportServices, context.actor, input, context.signal),
-      ),
-      importSetupState: authed.bots.importSetupState.handler(async ({ context, input }) =>
-        agentImportSetupState(agentImportServices as AgentImportServices, context.actor, input),
-      ),
-      templates: authed.bots.templates.handler(async ({ context }) =>
-        listBotTemplates(agentImportServices, context.actor),
-      ),
+      importCreate: authed.bots.importCreate.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return createImportedBot(agentImportServices, context.actor, input, context.signal);
+      }),
+      importMany: authed.bots.importMany.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return createImportedBots(agentImportServices, context.actor, input, context.signal);
+      }),
+      importSetupState: authed.bots.importSetupState.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return agentImportSetupState(
+          agentImportServices as AgentImportServices,
+          context.actor,
+          input,
+        );
+      }),
+      templates: authed.bots.templates.handler(async ({ context }) => {
+        assertNotEmployee(context.enterprise);
+        return listBotTemplates(agentImportServices, context.actor);
+      }),
       // Like an import, the bot starts inert: no intro run, and its routines are paused.
-      createFromTemplate: authed.bots.createFromTemplate.handler(async ({ context, input }) =>
-        createBotFromTemplate(
+      createFromTemplate: authed.bots.createFromTemplate.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return createBotFromTemplate(
           agentImportServices,
           () => managedAppCatalog(deps.connectors, context.actor, "bots.createFromTemplate"),
           context.actor,
           input,
           context.signal,
-        ),
-      ),
+        );
+      }),
       duplicate: authed.bots.duplicate.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const source = await repos.getBot(context.actor, input.botId);
         const duplicate = await repos.createBot(context.actor, {
           name: duplicateBotName(source.name),
@@ -427,10 +231,13 @@ export function botsRoutes(ctx: RouterContext) {
         return duplicate;
       }),
       reorder: authed.bots.reorder.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         await repos.reorderBots(context.actor, input.botIds);
         return { ok: true as const };
       }),
       update: authed.bots.update.handler(async ({ context, input }) => {
+        assertEmployeeBotSettingsAllowed(context.enterprise, input);
+        assertNotEmployee(context.enterprise);
         const existing = await repos.getBot(context.actor, input.botId);
         if (input.sectionId) {
           const section = await deps.prisma.botSection.findFirst({
@@ -524,6 +331,8 @@ export function botsRoutes(ctx: RouterContext) {
         return repos.getBotView(context.actor, input.botId);
       }),
       restoreInstructions: authed.bots.restoreInstructions.handler(async ({ context, input }) => {
+        assertEmployeeRouteAllowed(context.enterprise, ["bots", "restoreInstructions"]);
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId);
         if (!bot.thread) throw new IsolationError();
         await commitBotUpdate({
@@ -540,6 +349,7 @@ export function botsRoutes(ctx: RouterContext) {
         return repos.getBotView(context.actor, input.botId);
       }),
       setComputer: authed.bots.setComputer.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const { bot, switched } = await switchBotComputer(
           { ...deps, repos },
           context.actor,
@@ -554,6 +364,7 @@ export function botsRoutes(ctx: RouterContext) {
         return bot;
       }),
       archive: authed.bots.archive.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId, { includeArchived: true });
         await archiveBot(
           {
@@ -571,6 +382,7 @@ export function botsRoutes(ctx: RouterContext) {
         return { ok: true as const };
       }),
       restore: authed.bots.restore.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId, { includeArchived: true });
         if (!bot.archivedAt) {
           // Finishes a restore that brought the bot back but stopped before its routines.
@@ -591,30 +403,36 @@ export function botsRoutes(ctx: RouterContext) {
         return { ok: true as const };
       }),
       remove: authed.bots.remove.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const result = await removeBot(context.actor, input.botId, {
           deleteMemories: input.deleteMemories,
         });
         return { ok: true as const, ...result };
       }),
       removePreview: authed.bots.removePreview.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await loadBotForRemoval(deps.prisma, repos, context.actor, input.botId);
         return groupsRemovedByDeletingBot(deps.prisma, bot.id);
       }),
       emailAddress: authed.bots.emailAddress.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId);
         // The address and its inbox are the owner's: other members of the Space never see it.
         if (bot.userId !== context.actor.userId) return null;
         return botEmailAddress(deps.prisma, deps.env.inboundEmailDomain, bot.id);
       }),
-      emailAddresses: authed.bots.emailAddresses.handler(async ({ context }) =>
-        botEmailAddresses(deps.prisma, deps.env.inboundEmailDomain, context.actor),
-      ),
+      emailAddresses: authed.bots.emailAddresses.handler(async ({ context }) => {
+        assertNotEmployee(context.enterprise);
+        return botEmailAddresses(deps.prisma, deps.env.inboundEmailDomain, context.actor);
+      }),
       claimEmailAddress: authed.bots.claimEmailAddress.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId);
         if (bot.userId !== context.actor.userId) throw new ORPCError("FORBIDDEN");
         return claimBotEmailAddress(deps.prisma, deps.env.inboundEmailDomain, bot.id, input.name);
       }),
       rotateWebhookSecret: authed.bots.rotateWebhookSecret.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId);
         // Webhook runs act as the bot's creator, so only the creator can issue its secret.
         if (bot.userId !== context.actor.userId) throw new ORPCError("FORBIDDEN");
@@ -638,6 +456,7 @@ export function botsRoutes(ctx: RouterContext) {
         };
       }),
       ensureWebhookSecret: authed.bots.ensureWebhookSecret.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId);
         const existing = {
           path: botInboundPath(bot.id, "webhook"),
@@ -690,6 +509,7 @@ export function botsRoutes(ctx: RouterContext) {
         };
       }),
       revealWebhookSecret: authed.bots.revealWebhookSecret.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId);
         // Only the creator can issue the secret, so only the creator can read it back. Checked
         // first, so another member is never asked to confirm their identity for nothing.
@@ -725,17 +545,53 @@ export function botsRoutes(ctx: RouterContext) {
         const origin = deps.env.publishedInboundOrigin;
         return origin ? { secret, url: botInboundUrl(origin, bot.id, "webhook") } : { secret };
       }),
+      voiceConfig: {
+        get: authed.bots.voiceConfig.get.handler(async ({ context, input }) => {
+          assertNotEmployee(context.enterprise);
+          const bot = await repos.getBot(context.actor, input.botId);
+          return readBotNarrationVoiceConfig(deps.prisma, {
+            userId: context.actor.userId,
+            spaceId: context.actor.spaceId,
+            botId: bot.id,
+          });
+        }),
+        save: authed.bots.voiceConfig.save.handler(async ({ context, input }) => {
+          assertNotEmployee(context.enterprise);
+          const bot = await repos.getBot(context.actor, input.botId);
+          return saveBotNarrationVoiceConfig({
+            prisma: deps.prisma,
+            secrets: deps.secrets,
+            actor: context.actor,
+            input: { ...input, botId: bot.id },
+            signal: context.signal,
+          });
+        }),
+      },
     },
     groups: {
-      create: authed.groups.create.handler(async ({ context, input }) =>
-        groupRepos.createGroup(context.actor, input),
-      ),
-      list: authed.groups.list.handler(async ({ context }) => groupRepos.listGroups(context.actor)),
-      listArchived: authed.groups.listArchived.handler(async ({ context }) =>
-        groupRepos.listGroups(context.actor, { archived: true }),
-      ),
+      create: authed.groups.create.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return groupRepos.createGroup(context.actor, input);
+      }),
+      list: authed.groups.list.handler(async ({ context }) => {
+        const groups = await groupRepos.listGroups(context.actor);
+        if (!isEmployeeRoleContext(context.enterprise)) return groups;
+        return filterEmployeeGroups(deps.prisma, context.actor, context.enterprise, groups);
+      }),
+      listArchived: authed.groups.listArchived.handler(async ({ context }) => {
+        if (isEmployeeRoleContext(context.enterprise)) return [];
+        return groupRepos.listGroups(context.actor, { archived: true });
+      }),
       get: authed.groups.get.handler(async ({ context, input }) => {
         const group = await groupRepos.getGroup(context.actor, input.groupId);
+        if (isEmployeeRoleContext(context.enterprise)) {
+          await assertEmployeeGroupAccess(
+            deps.prisma,
+            context.actor,
+            context.enterprise,
+            group.members,
+          );
+        }
         return {
           ...groupRepos.mapGroup(group),
           messages: (
@@ -749,6 +605,7 @@ export function botsRoutes(ctx: RouterContext) {
         };
       }),
       duplicate: authed.groups.duplicate.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const source = await groupRepos.getGroup(context.actor, input.groupId);
         return groupRepos.createGroup(context.actor, {
           name: duplicateBotName(source.name),
@@ -756,6 +613,7 @@ export function botsRoutes(ctx: RouterContext) {
         });
       }),
       update: authed.groups.update.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         if (input.sectionId) {
           const section = await deps.prisma.botSection.findFirst({
             where: {
@@ -771,11 +629,13 @@ export function botsRoutes(ctx: RouterContext) {
         return updated.group;
       }),
       archive: authed.groups.archive.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const archived = await groupRepos.archiveGroup(context.actor, input.groupId);
         await stopCancelledGroupRuns(deps, context.actor, archived);
         return { ok: true as const };
       }),
       restore: authed.groups.restore.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         await groupRepos.restoreGroup(context.actor, input.groupId);
         // Its archived bots came back with it, and so do the routines archiving them turned off.
         const members = await deps.prisma.chatGroupMember.findMany({
@@ -790,6 +650,7 @@ export function botsRoutes(ctx: RouterContext) {
         return { ok: true as const };
       }),
       remove: authed.groups.remove.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const removed = await groupRepos.removeGroup(context.actor, input.groupId);
         try {
           await stopCancelledGroupRuns(deps, context.actor, removed);
@@ -829,125 +690,42 @@ export function botsRoutes(ctx: RouterContext) {
       }),
     },
     botSections: {
-      list: authed.botSections.list.handler(async ({ context }) =>
-        repos.listBotSections(context.actor),
-      ),
-      create: authed.botSections.create.handler(async ({ context, input }) =>
-        repos.createBotSection(context.actor, input),
-      ),
-      update: authed.botSections.update.handler(async ({ context, input }) =>
-        repos.updateBotSection(context.actor, input),
-      ),
-      remove: authed.botSections.remove.handler(async ({ context, input }) =>
-        repos.deleteBotSection(context.actor, input),
-      ),
+      list: authed.botSections.list.handler(async ({ context }) => {
+        if (isEmployeeRoleContext(context.enterprise)) return [];
+        return repos.listBotSections(context.actor);
+      }),
+      create: authed.botSections.create.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return repos.createBotSection(context.actor, input);
+      }),
+      update: authed.botSections.update.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return repos.updateBotSection(context.actor, input);
+      }),
+      remove: authed.botSections.remove.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return repos.deleteBotSection(context.actor, input);
+      }),
     },
     agentSecrets: {
-      list: authed.agentSecrets.list.handler(async ({ context }) =>
-        listAgentSecrets({ prisma: deps.prisma, secrets: deps.secrets }, context.actor),
-      ),
-      put: authed.agentSecrets.put.handler(async ({ context, input }) =>
-        putAgentSecret({ prisma: deps.prisma, secrets: deps.secrets }, context.actor, input),
-      ),
-      remove: authed.agentSecrets.remove.handler(async ({ context, input }) =>
-        deleteAgentSecret({ prisma: deps.prisma, secrets: deps.secrets }, context.actor, input.id),
-      ),
-    },
-    vault: {
-      list: authed.vault.list.handler(async ({ context, input }) => {
-        const scope = vaultScope(context.actor, input?.scope, input?.everySpace);
-        // The providers' items are mirrored as logins before the vault is shown.
-        await bestEffort(
-          "refresh provider logins",
-          refreshProviderLogins(
-            { prisma: deps.prisma, secretStore: deps.secrets, events: deps.events },
-            scope,
-          ),
-        );
-        const rows = await listVaultItems(deps.prisma, deps.secrets, scope);
-        return rows.map(botSecretMetadataDto);
+      list: authed.agentSecrets.list.handler(async ({ context }) => {
+        assertNotEmployee(context.enterprise);
+        return listAgentSecrets({ prisma: deps.prisma, secrets: deps.secrets }, context.actor);
       }),
-      bots: authed.vault.bots.handler(async ({ context }) => {
-        // Limited to the Spaces the caller belongs to that use their account vault.
-        const spaces = await runAsSystem("the bots an account vault item can be limited to", () =>
-          accountVaultSpaces(deps.prisma, context.actor.userId),
-        );
-        return spaces.flatMap((space) =>
-          space.bots.map((bot) => ({
-            ...bot,
-            avatarSet: BotAvatarSetSchema.safeParse(bot.avatarSet).data,
-            spaceName: space.name,
-          })),
-        );
+      put: authed.agentSecrets.put.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return putAgentSecret({ prisma: deps.prisma, secrets: deps.secrets }, context.actor, input);
       }),
-      put: authed.vault.put.handler(({ context, input }) =>
-        saveVaultCredential(deps, vaultScope(context.actor, input.scope, input.everySpace), input),
-      ),
-      reveal: authed.vault.reveal.handler(async ({ context, input }) => {
-        await requireIdentityConfirmation(deps.auth, context);
-        // Resolved here, so the event names the vault that was read even when scope is omitted.
-        const scope = await settingsTarget(deps.prisma, context.actor, "credentials", input.scope);
-        const revealed = await revealBotSecret({
-          prisma: deps.prisma,
-          secretStore: deps.secrets,
-          scope: vaultScope(context.actor, scope),
-          name: input.name,
-        });
-        if (!revealed) throw new ORPCError("NOT_FOUND", { message: "Credential not found" });
-        await recordSecurityEvent({
-          type: "credential.revealed",
-          userId: context.actor.userId,
-          spaceId: context.actor.spaceId,
-          metadata: {
-            procedure: "vault.reveal",
-            kind: "vault_credential",
-            scope,
-            name: input.name,
-          },
-        });
-        return revealed;
-      }),
-      import: authed.vault.import.handler(({ context, input }) =>
-        importVaultLogins(deps, context.actor, input),
-      ),
-      activity: authed.vault.activity.handler(async ({ context, input }) => {
-        const uses = await listVaultItemUses(
-          deps.prisma,
-          vaultScope(context.actor, input.scope),
-          input.name,
+      remove: authed.agentSecrets.remove.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
+        return deleteAgentSecret(
+          { prisma: deps.prisma, secrets: deps.secrets },
+          context.actor,
+          input.id,
         );
-        if (!uses) throw new ORPCError("NOT_FOUND", { message: "Credential not found" });
-        return uses;
-      }),
-      remove: authed.vault.remove.handler(async ({ context, input }) => {
-        const { removed } = await forgetBotSecret(
-          deps.prisma,
-          vaultScope(context.actor, input.scope),
-          input.name,
-        );
-        return { ok: true as const, removed };
       }),
     },
-    botSecrets: {
-      list: authed.botSecrets.list.handler(async ({ context, input }) => {
-        await repos.getBot(context.actor, input.botId);
-        const rows = await listVaultItems(deps.prisma, deps.secrets, vaultScope(context.actor));
-        return rows.map(botSecretMetadataDto);
-      }),
-      put: authed.botSecrets.put.handler(async ({ context, input }) => {
-        await repos.getBot(context.actor, input.botId);
-        return saveVaultCredential(deps, vaultScope(context.actor), input);
-      }),
-      remove: authed.botSecrets.remove.handler(async ({ context, input }) => {
-        await repos.getBot(context.actor, input.botId);
-        const { removed } = await forgetBotSecret(
-          deps.prisma,
-          vaultScope(context.actor),
-          input.name,
-        );
-        return { ok: true as const, removed };
-      }),
-    },
+    ...botVaultRoutes(ctx),
   };
 }
 

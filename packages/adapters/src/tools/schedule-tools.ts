@@ -22,6 +22,7 @@ import {
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { Prisma, runAsSystemInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { prepareEmployeeWorkflow } from "../routines/employee-workflow-gate.js";
 import {
   newRoutineEnd,
   routineEndError,
@@ -635,9 +636,15 @@ export async function createScheduleFromTool(
   const routineBotId = input.target?.botId ?? input.botId;
   const routineThreadId = input.target?.threadId ?? input.threadId;
   const name = input.name.trim();
-  const prompt = input.prompt.trim();
+  const rawPrompt = input.prompt.trim();
   if (!name) return { error: "name is required." };
-  if (!prompt) return { error: "prompt is required." };
+  if (!rawPrompt) return { error: "prompt is required." };
+  const gate = await prepareEmployeeWorkflow(deps.prisma, input, rawPrompt, {
+    active: true,
+    watch: input.schedule.watch !== undefined,
+  });
+  if ("error" in gate) return gate;
+  const prompt = gate.prompt;
 
   const conflict = await activeRoutineConflict(deps.prisma, {
     spaceId: input.spaceId,
@@ -1123,7 +1130,7 @@ export async function updateScheduleFromTool(
   const routineId = input.routineId.trim();
   if (!routineId) return { error: "routineId is required." };
   const name = input.name?.trim();
-  const prompt = input.prompt?.trim();
+  let prompt = input.prompt?.trim();
   if (input.name !== undefined && !name) return { error: "name cannot be empty." };
   if (name && name.length > ROUTINE_NAME_MAX_LENGTH)
     return { error: `name must be at most ${ROUTINE_NAME_MAX_LENGTH} characters.` };
@@ -1224,6 +1231,12 @@ export async function updateScheduleFromTool(
   }
 
   const active = input.active ?? existing.active;
+  const gate = await prepareEmployeeWorkflow(deps.prisma, existing, prompt ?? existing.prompt, {
+    active,
+    watch: existing.watch != null,
+  });
+  if ("error" in gate) return gate;
+  if (prompt !== undefined || gate.prompt !== existing.prompt) prompt = gate.prompt;
   let crons = existing.crons;
   let nextRunAt = existing.nextRunAt;
   let carried: Date | null = null;

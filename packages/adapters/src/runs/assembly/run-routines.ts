@@ -23,6 +23,11 @@ import {
 import { getLogger } from "@rakazo/logging";
 import { routineRunModelPin } from "../../models/model-selection.js";
 import { protectedComputerLifecycleRefusal } from "../../providers/computer/desktop/desktop-command-guard.js";
+import {
+  blockEmployeeWorkflowWatch,
+  hasProtectedRoutineStep,
+  isProtectedWorkflowEmployee,
+} from "../../routines/employee-workflow-gate.js";
 import { findPendingRoutineTick, routineTimerNonce } from "../../routines/routine-coalescing.js";
 import {
   deleteEndedRoutine,
@@ -198,6 +203,8 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
   const thread = targetThreadId ? { id: targetThreadId } : bot.thread;
   const mcpEvent = parseRoutineWatch(routine.watch)?.mcpEvent;
   // A change trigger checks first, without a model; only news becomes a run.
+  // Until a watch has a run-bound MCP admission, it cannot probe on an employee account.
+  if (routine.watch != null && (await blockEmployeeWorkflowWatch(deps.prisma, routine))) return;
   const watchTick =
     routine.watch == null
       ? null
@@ -218,10 +225,13 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
   );
   const lastRunBeforeEnd =
     routine.endsAt !== null && nextRunAt === null && !isOneShotRoutineCrons(routine.crons);
-  const skillRecords = await listAgentSkillRecords(deps.prisma, {
-    spaceId: routine.spaceId,
-    userId: routine.userId,
-  });
+  const protectedEmployee = await isProtectedWorkflowEmployee(deps.prisma, routine);
+  const skillRecords = protectedEmployee
+    ? []
+    : await listAgentSkillRecords(deps.prisma, {
+        spaceId: routine.spaceId,
+        userId: routine.userId,
+      });
   const claimed = await deps.prisma.$transaction(async (tx) => {
     if (!(await spaceTakesWork(tx, routine.spaceId))) return null;
     // The owner is part of the claim: a routine taken over mid-check runs as no one stale.
@@ -266,7 +276,9 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
     });
     if (!current) return null;
     const routinePrompt =
-      expandSkillReferencesInPrompt(current.prompt, skillRecords) +
+      (protectedEmployee || hasProtectedRoutineStep(current.prompt)
+        ? current.prompt
+        : expandSkillReferencesInPrompt(current.prompt, skillRecords)) +
       (watchTick?.run ? watchTick.note : "");
     const timerTick = routine.watch == null && !isOneShotRoutineCrons(routine.crons);
     const timerNonce = timerTick ? routineTimerNonce(routine.id, scheduledFor) : undefined;

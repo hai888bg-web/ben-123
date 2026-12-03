@@ -11,20 +11,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { routeSourceAddress } from "../../devices/transport/desktop-forwarding.js";
 import type { HostComputerRequest } from "./host-computer-protocol.js";
+import {
+  createUserDevicesLocalAiTransport,
+  HTG_WORKER_ROUTE_PREFIX,
+  hasActiveHtgWorkerAccess,
+  runLocalAiGateway,
+} from "./local-ai-device-gateway.js";
 import type { UserDeviceSocket } from "./user-device-gateway.js";
 import {
   createUserDeviceToken,
   hashUserDeviceToken,
+  USER_DEVICE_DISCONNECT_PATH,
   USER_DEVICE_FORWARD_PATH,
   USER_DEVICE_OFFLINE_MESSAGE,
   UserDeviceHub,
   UserDevices,
   userDeviceBearer,
+  userDeviceDisconnectBody,
   userDeviceForwardBody,
   userDeviceForwardSecret,
   userDeviceInternalAddress,
   validUserDeviceForwardSecret,
 } from "./user-device-gateway.js";
+import { USER_DEVICE_SUSPENDED_HEADER } from "./user-device-protocol.js";
 
 interface DeviceRow {
   id: string;
@@ -44,14 +53,172 @@ interface ConnectionRow {
   connectedAt: Date;
   heartbeatAt: Date;
 }
+interface UserRow {
+  id: string;
+  email: string;
+  deactivatedAt: Date | null;
+}
+interface EmployeeLicenseRow {
+  id: string;
+  userId: string;
+  organizationId: string;
+  status: string;
+  systemRole: string;
+  startsAt: Date | null;
+  expiresAt: Date | null;
+}
+interface HtgWorkerRow {
+  id: string;
+  userId: string;
+  organizationId: string;
+  name: string;
+  platform: string;
+  tokenHash: string;
+  createdAt?: Date;
+  revokedAt: Date | null;
+  lastSeenAt: Date | null;
+}
+interface HtgWorkerLeaseRow {
+  taskId: string;
+  workerId: string;
+  leaseId: string;
+  leaseUntil: Date;
+  status: string;
+}
 
-/** The handful of Prisma calls the hub and gateway make, over two in-memory tables. */
+/** The handful of Prisma calls the hub and gateway make, over in-memory tables. */
 function fakePrisma() {
   const devices = new Map<string, DeviceRow>();
   const connections = new Map<string, ConnectionRow>();
+  const users = new Map<string, UserRow>();
+  const employeeLicenses = new Map<string, EmployeeLicenseRow>();
+  const htgWorkers = new Map<string, HtgWorkerRow>();
+  const htgLeases = new Map<string, HtgWorkerLeaseRow>();
+  let signedInUsers: Set<string> | null = null;
   const ids = (where: { id?: { in: string[] } | string }) =>
     typeof where.id === "string" ? [where.id] : (where.id?.in ?? [...devices.keys()]);
   const prisma = {
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => users.get(where.id) ?? null,
+    },
+    employeeLicense: {
+      findMany: async ({
+        where,
+      }: {
+        where: {
+          userId: string;
+          organizationId: string;
+          status: string;
+          systemRole: { in: string[] };
+        };
+      }) =>
+        [...employeeLicenses.values()].filter(
+          (row) =>
+            row.userId === where.userId &&
+            row.organizationId === where.organizationId &&
+            row.status === where.status &&
+            where.systemRole.in.includes(row.systemRole),
+        ),
+    },
+    htgWorkerDevice: {
+      findUnique: async ({ where }: { where: { tokenHash?: string; id?: string } }) => {
+        if (where.id !== undefined) return htgWorkers.get(where.id) ?? null;
+        return [...htgWorkers.values()].find((row) => row.tokenHash === where.tokenHash) ?? null;
+      },
+      update: async ({ where, data }: { where: { id: string }; data: Partial<HtgWorkerRow> }) =>
+        Object.assign(htgWorkers.get(where.id)!, data),
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: { in: string[] } };
+        data: Partial<HtgWorkerRow>;
+      }) => {
+        for (const id of where.id.in) {
+          if (htgWorkers.has(id)) Object.assign(htgWorkers.get(id)!, data);
+        }
+        return { count: where.id.in.length };
+      },
+      findMany: async ({
+        where,
+      }: {
+        where: { userId?: string; revokedAt?: null; id?: { in: string[] } };
+      }) => {
+        if (where.id?.in) {
+          return where.id.in.map((id) => htgWorkers.get(id)).filter((r): r is HtgWorkerRow => !!r);
+        }
+        return [...htgWorkers.values()]
+          .filter(
+            (row) =>
+              (where.userId === undefined || row.userId === where.userId) &&
+              (where.revokedAt !== null || row.revokedAt === null),
+          )
+          .sort((a, b) => {
+            const byTime = (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0);
+            return byTime || a.id.localeCompare(b.id);
+          });
+      },
+    },
+    htgWorkerLease: {
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { taskId: string };
+        create: HtgWorkerLeaseRow;
+        update: Partial<HtgWorkerLeaseRow>;
+      }) => {
+        const existing = htgLeases.get(where.taskId);
+        if (existing) Object.assign(existing, update);
+        else htgLeases.set(where.taskId, { ...create });
+      },
+      findUnique: async ({ where }: { where: { taskId: string } }) =>
+        htgLeases.get(where.taskId) ?? null,
+      findMany: async ({
+        where,
+      }: {
+        where: {
+          taskId: { in: string[] };
+          leaseUntil: { gt: Date };
+          status: { startsWith: string };
+        };
+      }) =>
+        [...htgLeases.values()].filter(
+          (row) =>
+            where.taskId.in.includes(row.taskId) &&
+            row.leaseUntil > where.leaseUntil.gt &&
+            row.status.startsWith(where.status.startsWith),
+        ),
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { leaseId: { in: string[] } };
+        data: Partial<HtgWorkerLeaseRow>;
+      }) => {
+        for (const row of htgLeases.values()) {
+          if (where.leaseId.in.includes(row.leaseId)) Object.assign(row, data);
+        }
+        return { count: 0 };
+      },
+      deleteMany: async ({
+        where,
+      }: {
+        where: { taskId?: string; leaseId: string | { in: string[] } };
+      }) => {
+        const idsToDelete = typeof where.leaseId === "string" ? [where.leaseId] : where.leaseId.in;
+        for (const [key, row] of htgLeases) {
+          if (
+            (where.taskId === undefined || row.taskId === where.taskId) &&
+            idsToDelete.includes(row.leaseId)
+          ) {
+            htgLeases.delete(key);
+          }
+        }
+        return { count: 0 };
+      },
+    },
     userDevice: {
       findUnique: async ({
         where,
@@ -166,14 +333,34 @@ function fakePrisma() {
         return { ...row, device: { name: device.name, platform: device.platform } };
       },
     },
-    // Every test user is signed in.
     session: {
-      findMany: async ({ where }: { where: { userId: { in: string[] } } }) =>
-        where.userId.in.map((userId) => ({ userId })),
+      findMany: async ({
+        where,
+      }: {
+        where: { userId?: { in: string[] }; id?: { in: string[] } };
+      }) => {
+        if (where.userId?.in) {
+          return where.userId.in
+            .filter((userId) => (signedInUsers ? signedInUsers.has(userId) : true))
+            .map((userId) => ({ userId }));
+        }
+        return (where.id?.in ?? []).map((id) => ({ id }));
+      },
     },
     $transaction: (run: (tx: unknown) => Promise<unknown>) => run(prisma),
   };
-  return { prisma: prisma as unknown as PrismaClient, deviceRows: devices, connections };
+  return {
+    prisma: prisma as unknown as PrismaClient,
+    deviceRows: devices,
+    connections,
+    users,
+    employeeLicenses,
+    htgWorkers,
+    htgLeases,
+    setSignedInUsers: (next: Set<string> | null) => {
+      signedInUsers = next;
+    },
+  };
 }
 
 class FakeSocket extends EventEmitter implements UserDeviceSocket {
@@ -520,7 +707,7 @@ describe("user device gateway in the holding process", () => {
     const result = collect(devices.request("user-1", environment, new AbortController().signal));
     await socket.nextRequest();
     await devices.disconnect(device.id);
-    await expect(result).rejects.toThrow("disconnected from Rakazo");
+    await expect(result).rejects.toThrow("disconnected from HT-Group");
     expect(socket.sent).toContainEqual({ type: "revoked" });
     expect(socket.closed?.code).toBe(4001);
   });
@@ -642,7 +829,7 @@ describe("user device gateway from another process", () => {
     });
     const signal = new AbortController().signal;
     await expect(collect(unreachable.request("user-1", environment, signal))).rejects.toThrow(
-      "Rakazo could not reach your computer. Check the result before retrying.",
+      "HT-Group could not reach your computer. Check the result before retrying.",
     );
   });
 
@@ -853,5 +1040,352 @@ describe("device socket upgrade", () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("HTG worker local AI gateway & isolation", () => {
+  const workerToken = "d".repeat(64);
+  const workerRow = {
+    id: "worker-1",
+    userId: "user-1",
+    organizationId: "org-1",
+    name: "Office GPU",
+    platform: "linux",
+  };
+  const authenticatedWorker = {
+    kind: "htg-worker" as const,
+    id: `${HTG_WORKER_ROUTE_PREFIX}${workerRow.id}`,
+    workerId: workerRow.id,
+    userId: workerRow.userId,
+    organizationId: workerRow.organizationId,
+    name: workerRow.name,
+    platform: workerRow.platform,
+  };
+
+  function setupHtg(adminEmails?: readonly string[]) {
+    const db = fakePrisma();
+    db.users.set("user-1", {
+      id: "user-1",
+      email: "employee@company.test",
+      deactivatedAt: null,
+    });
+    db.employeeLicenses.set("lic-1", {
+      id: "lic-1",
+      userId: "user-1",
+      organizationId: "org-1",
+      status: "ACTIVE",
+      systemRole: "EMPLOYEE",
+      startsAt: new Date(Date.now() - 60_000),
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    db.htgWorkers.set(workerRow.id, {
+      ...workerRow,
+      tokenHash: hashUserDeviceToken(workerToken),
+      createdAt: new Date(0),
+      revokedAt: null,
+      lastSeenAt: null,
+    });
+    const hub = new UserDeviceHub({
+      prisma: db.prisma,
+      address: "http://10.0.0.8:3100",
+      adminEmails,
+    });
+    hubs.push(hub);
+    const devices = new UserDevices({
+      prisma: db.prisma,
+      forwardSecret: secret,
+      hub,
+      adminEmails,
+    });
+    return { ...db, hub, devices };
+  }
+
+  it("checks active employee/super-admin licenses and adminEmails in hasActiveHtgWorkerAccess", async () => {
+    const { prisma, users, employeeLicenses } = setupHtg(["boss@company.test"]);
+    await expect(hasActiveHtgWorkerAccess(prisma, "user-1", "org-1")).resolves.toBe(true);
+
+    employeeLicenses.get("lic-1")!.status = "SUSPENDED";
+    await expect(hasActiveHtgWorkerAccess(prisma, "user-1", "org-1")).resolves.toBe(false);
+    await expect(
+      hasActiveHtgWorkerAccess(prisma, "user-1", "org-1", ["EMPLOYEE@COMPANY.TEST"]),
+    ).resolves.toBe(true);
+
+    users.get("user-1")!.deactivatedAt = new Date();
+    await expect(
+      hasActiveHtgWorkerAccess(prisma, "user-1", "org-1", ["employee@company.test"]),
+    ).resolves.toBe(false);
+  });
+
+  it("isolates HTG workers from UserDeviceGateway and blocks non-localAiGateway methods in hub.frames", async () => {
+    const { hub, devices, htgLeases } = setupHtg();
+    const socket = new FakeSocket();
+    const connectionId = await hub.attach(authenticatedWorker, socket);
+
+    expect(htgLeases.get(`ws:${workerRow.id}`)).toMatchObject({
+      workerId: workerRow.id,
+      leaseId: connectionId,
+      status: `WS|${hub.address}`,
+    });
+    await expect(hub.authenticate(`Bearer ${workerToken}`)).resolves.toBeNull();
+    await expect(devices.connected("user-1")).resolves.toBeNull();
+    await expect(devices.connected("user-1", authenticatedWorker.id)).resolves.toBeNull();
+    await expect(devices.list("user-1")).resolves.toEqual([]);
+    await expect(devices.pairedSince("user-1")).resolves.toBeNull();
+    await expect(
+      collect(
+        devices.request(
+          "user-1",
+          environment,
+          new AbortController().signal,
+          authenticatedWorker.id,
+        ),
+      ),
+    ).rejects.toThrow(USER_DEVICE_OFFLINE_MESSAGE);
+
+    await expect(
+      collect(
+        hub.frames(
+          { deviceId: authenticatedWorker.id, userId: "user-1", connectionId },
+          { method: "execute", botId: "bot-1", command: { argv: ["id"] } },
+          new AbortController().signal,
+        ),
+      ),
+    ).rejects.toThrow("Worker device only accepts localAiGateway requests.");
+    expect(socket.sent).toHaveLength(0);
+  });
+
+  it("upgrades HTG workers on active license and returns 403 with x-rakazo-device-suspended when suspended", async () => {
+    const { hub, employeeLicenses, htgWorkers } = setupHtg();
+    const server = createServer();
+    server.on("upgrade", hub.handleUpgrade);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `ws://127.0.0.1:${(server.address() as AddressInfo).port}${USER_DEVICE_CONNECT_PATH}`;
+
+    const attempt = () =>
+      new Promise<{ status: number; suspended?: string }>((resolve) => {
+        const ws = new WebSocket(base, {
+          headers: { authorization: `Bearer ${workerToken}` },
+        });
+        ws.on("unexpected-response", (_req, res) =>
+          resolve({
+            status: res.statusCode ?? 0,
+            suspended: res.headers[USER_DEVICE_SUSPENDED_HEADER] as string | undefined,
+          }),
+        );
+        ws.on("open", () => {
+          ws.close();
+          resolve({ status: 101 });
+        });
+        ws.on("error", () => undefined);
+      });
+
+    try {
+      await expect(attempt()).resolves.toEqual({ status: 101 });
+
+      employeeLicenses.get("lic-1")!.status = "SUSPENDED";
+      await expect(attempt()).resolves.toEqual({ status: 403, suspended: "license-inactive" });
+
+      htgWorkers.get(workerRow.id)!.revokedAt = new Date();
+      await expect(attempt()).resolves.toEqual({ status: 401, suspended: undefined });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("keeps HTG worker alive when web sessions end, suspends with 4003 without revoked frame, and forwards cross-process", async () => {
+    vi.useFakeTimers();
+    const db = fakePrisma();
+    db.users.set("user-1", { id: "user-1", email: "nv@company.test", deactivatedAt: null });
+    db.employeeLicenses.set("lic-1", {
+      id: "lic-1",
+      userId: "user-1",
+      organizationId: "org-1",
+      status: "ACTIVE",
+      systemRole: "SUPER_ADMIN",
+      startsAt: null,
+      expiresAt: null,
+    });
+    db.htgWorkers.set(workerRow.id, {
+      ...workerRow,
+      tokenHash: hashUserDeviceToken(workerToken),
+      createdAt: new Date(0),
+      revokedAt: null,
+      lastSeenAt: null,
+    });
+    db.setSignedInUsers(new Set());
+
+    const hub = new UserDeviceHub({
+      prisma: db.prisma,
+      address: "http://10.0.0.9:3100",
+      pingIntervalMs: 50,
+    });
+    hubs.push(hub);
+    const workerSocket = new FakeSocket();
+    await hub.attach(authenticatedWorker, workerSocket);
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(workerSocket.pings).toBe(1);
+    expect(workerSocket.closed).toBeUndefined();
+    workerSocket.emit("pong");
+
+    const disconnectCalls: Array<{ url: string; body: unknown }> = [];
+    const remoteProcessDevices = new UserDevices({
+      prisma: db.prisma,
+      forwardSecret: secret,
+      fetch: (async (input: URL | string, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith(USER_DEVICE_FORWARD_PATH)) {
+          const parsed = userDeviceForwardBody.parse(JSON.parse(String(init?.body)));
+          const { request, ...route } = parsed;
+          return hub.stream(route, request, init?.signal ?? new AbortController().signal);
+        }
+        if (url.endsWith(USER_DEVICE_DISCONNECT_PATH)) {
+          const parsed = userDeviceDisconnectBody.parse(JSON.parse(String(init?.body)));
+          disconnectCalls.push({ url, body: parsed });
+          if (parsed.mode === "suspended") hub.suspend(parsed.deviceId);
+          else hub.disconnect(parsed.deviceId, parsed.reason);
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch,
+    });
+
+    const infoSpy = vi.spyOn(getLogger(), "info");
+    const transport = createUserDevicesLocalAiTransport(remoteProcessDevices)!;
+    const responsePromise = transport({
+      userId: "user-1",
+      url: "http://127.0.0.1:8317/v1/chat/completions",
+      method: "POST",
+      headers: {
+        authorization: "Bearer sk-secret-user-token",
+        "x-api-key": "secret-x-key",
+        "content-type": "application/json",
+        cookie: "session=drop-me",
+      },
+      body: new TextEncoder().encode('{"model":"m"}'),
+      signal: new AbortController().signal,
+    });
+
+    const { id, request } = await workerSocket.nextRequest();
+    expect(request).toEqual({
+      method: "localAiGateway",
+      botId: "local-ai-gateway",
+      gateway: {
+        httpMethod: "POST",
+        port: 8317,
+        path: "/v1/chat/completions",
+        headers: {
+          authorization: "Bearer sk-secret-user-token",
+          "x-api-key": "secret-x-key",
+          "content-type": "application/json",
+        },
+        bodyBase64: Buffer.from('{"model":"m"}').toString("base64"),
+      },
+    });
+
+    workerSocket.reply(id, {
+      value: { kind: "head", status: 200, headers: { "content-type": "text/event-stream" } },
+    });
+    const streamRes = await responsePromise;
+    if (!streamRes || streamRes instanceof Response) {
+      throw new Error("Expected LocalAiGatewayStreamResponse");
+    }
+    expect(streamRes.status).toBe(200);
+    expect(infoSpy).toHaveBeenCalledWith(
+      "htg_worker.ai_gateway_request",
+      expect.objectContaining({
+        userId: "user-1",
+        method: "POST",
+        port: 8317,
+        path: "/v1/chat/completions",
+        status: 200,
+      }),
+    );
+    const loggedJson = JSON.stringify(infoSpy.mock.calls);
+    expect(loggedJson).not.toContain("sk-secret-user-token");
+    expect(loggedJson).not.toContain("secret-x-key");
+
+    workerSocket.reply(id, {
+      value: { kind: "chunk", data: Buffer.from("data: ok\n\n").toString("base64") },
+    });
+    workerSocket.reply(id, { done: true });
+
+    const text = await new Response(streamRes.body as ReadableStream<Uint8Array>).text();
+    expect(text).toBe("data: ok\n\n");
+
+    await remoteProcessDevices.disconnectUserHtgWorkers("user-1", "suspended");
+    expect(disconnectCalls).toEqual([
+      {
+        url: `http://10.0.0.9:3100${USER_DEVICE_DISCONNECT_PATH}`,
+        body: { deviceId: authenticatedWorker.id, mode: "suspended" },
+      },
+    ]);
+    expect(workerSocket.sent.some((msg) => msg.type === "revoked")).toBe(false);
+    expect(workerSocket.closed).toEqual({ code: 4003, reason: "License inactive" });
+  });
+
+  it("falls back to Rakazo Desktop UserDevice for requestLocalAi and runs runLocalAiGateway safely", async () => {
+    const { hub, devices } = setup();
+    const desktopSocket = new FakeSocket();
+    await hub.attach(device, desktopSocket);
+
+    const stream = collect(
+      devices.requestLocalAi(
+        "user-1",
+        { httpMethod: "GET", port: 8317, path: "/v1/models" },
+        new AbortController().signal,
+      ),
+    );
+    const { id } = await desktopSocket.nextRequest();
+    desktopSocket.reply(id, {
+      value: { kind: "head", status: 200, headers: { "content-type": "application/json" } },
+    });
+    desktopSocket.reply(id, {
+      value: { kind: "chunk", data: Buffer.from('{"data":[]}').toString("base64") },
+    });
+    desktopSocket.reply(id, { done: true });
+    const events = await stream;
+    expect(events).toHaveLength(2);
+
+    const localFrames = await collect(
+      runLocalAiGateway(
+        {
+          httpMethod: "POST",
+          port: 8317,
+          path: "/v1/messages?beta=true",
+          headers: { "x-api-key": "k", "anthropic-version": "2023-06-01", host: "evil" },
+          bodyBase64: Buffer.from('{"max_tokens":1}').toString("base64"),
+        },
+        new AbortController().signal,
+        {
+          fetchLocal: (async (url: URL | RequestInfo, init?: RequestInit) => {
+            expect(String(url)).toBe("http://127.0.0.1:8317/v1/messages?beta=true");
+            expect(init?.redirect).toBe("error");
+            expect(init?.headers).toEqual({
+              "x-api-key": "k",
+              "anthropic-version": "2023-06-01",
+            });
+            return new Response('{"id":"msg_1"}', {
+              status: 200,
+              headers: { "content-type": "application/json", "set-cookie": "secret=1" },
+            });
+          }) as typeof fetch,
+        },
+      ),
+    );
+    expect(localFrames).toEqual([
+      { kind: "head", status: 200, headers: { "content-type": "application/json" } },
+      { kind: "chunk", data: Buffer.from('{"id":"msg_1"}').toString("base64") },
+    ]);
+
+    await expect(
+      collect(
+        runLocalAiGateway(
+          { httpMethod: "GET", port: 5432, path: "/v1/models" },
+          new AbortController().signal,
+        ),
+      ),
+    ).rejects.toThrow("Blocked disallowed local AI gateway port or path.");
   });
 });

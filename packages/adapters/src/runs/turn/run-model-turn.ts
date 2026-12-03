@@ -138,6 +138,7 @@ function modelTurnRequest(
   const { computerInstruction, workspaceInstruction } = turn.computerInstructions;
   const {
     agentSkillsLine,
+    workflowInstruction,
     botDirectory,
     hasHistoricalContext,
     pluginLine,
@@ -203,6 +204,7 @@ function modelTurnRequest(
     instructions: userTurnInstructions({
       botInstructions: [
         runIdentityInstruction(bot, run.trigger),
+        workflowInstruction,
         botEmail
           ? botEmailInstruction(botEmail, {
               // Only the tools this bot has: its owner may turn any of them off.

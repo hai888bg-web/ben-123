@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -43,11 +44,32 @@ export interface AppleContainerSandboxOptions {
 }
 
 interface ContainerRecord {
-  configuration?: { id?: string; labels?: Record<string, string> };
+  configuration?: {
+    id?: string;
+    labels?: Record<string, string>;
+    publishedPorts?: { containerPort?: number; hostPort?: number }[];
+  };
   status?: {
     state?: string;
     networks?: { ipv4Address?: string; ipv4Gateway?: string; network?: string }[];
   };
+}
+
+function allocateLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.unref();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close(() => reject(new Error("Could not allocate loopback screen port")));
+        return;
+      }
+      const { port } = address;
+      server.close((error) => (error ? reject(error) : resolve(port)));
+    });
+  });
 }
 
 /**
@@ -118,7 +140,13 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
       const name = request.providerRef;
       const existing = await this.inspect(name, signal);
       if (existing) this.assertOwner(existing, name, request.botId);
-      if (existing?.status?.state === "running") {
+      const hasLoopbackPort = existing?.configuration?.publishedPorts?.some(
+        (entry) =>
+          entry.containerPort === DESKTOP_PORT_START &&
+          Number.isInteger(entry.hostPort) &&
+          entry.hostPort! > 0,
+      );
+      if (existing?.status?.state === "running" && hasLoopbackPort) {
         try {
           await this.lockDown(name, signal);
         } catch (error) {
@@ -134,8 +162,9 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
     const name = `rakazo-${randomUUID()}`;
     try {
       await this.cliRun(["network", "create", name], signal);
+      const screenPort = await allocateLoopbackPort();
       try {
-        await this.cliRun(this.runArgs(name, request.botId), signal, {
+        await this.cliRun(this.runArgs(name, request.botId, screenPort), signal, {
           timeoutMs: CREATE_TIMEOUT_MS,
         });
       } catch (runError) {
@@ -145,7 +174,7 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
         await this.cliRun(["rm", "--force", name], AbortSignal.timeout(CLI_TIMEOUT_MS), {
           allowFailure: true,
         });
-        await this.cliRun(this.runArgs(name, request.botId), signal, {
+        await this.cliRun(this.runArgs(name, request.botId, screenPort), signal, {
           timeoutMs: CREATE_TIMEOUT_MS,
         });
       }
@@ -159,7 +188,7 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
   }
 
   /** The `container run` argv: a VM of its own on its own network, running as the image user. */
-  runArgs(name: string, botId: string): string[] {
+  runArgs(name: string, botId: string, screenPort?: number): string[] {
     const environment = { ...COMPUTER_CACHE_ENV, VNC_RESOLUTION: "1280x800" };
     return [
       "run",
@@ -186,6 +215,9 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
       "--cap-add",
       "CAP_NET_ADMIN",
       ...Object.entries(environment).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+      ...(screenPort !== undefined
+        ? ["--publish", `127.0.0.1:${screenPort}:${DESKTOP_PORT_START}`]
+        : []),
       "--entrypoint",
       "setpriv",
       this.computerImage,
@@ -255,10 +287,14 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
     const gateway = (await this.inspect(name, signal))?.status?.networks?.[0]?.ipv4Gateway;
     if (!gateway) throw new Error(`VM computer ${name} has no network gateway`);
     const asRoot = async (args: string[], input?: string) => {
-      const result = await this.cliRun(["exec", "--uid", "0", "--gid", "0", ...args], signal, {
-        allowFailure: true,
-        input,
-      });
+      const result = await this.cliRun(
+        ["exec", "--uid", "0", "--gid", "0", "--workdir", "/", ...args],
+        signal,
+        {
+          allowFailure: true,
+          input,
+        },
+      );
       if (result.code !== 0) {
         throw new Error(
           `VM computer ${name} could not lock down its network; local-vm needs a computer image with nft: ${result.stderr.trim() || `exit ${result.code}`}`,
@@ -346,6 +382,22 @@ export class AppleContainerSandboxProvider extends ImageComputerSandbox {
 
   protected async relayBindHost() {
     return "0.0.0.0";
+  }
+
+  protected override async screenOrigin(
+    computer: ComputerRef,
+    port: number,
+    context: AdapterContext,
+  ): Promise<string> {
+    const name = containerName(computer);
+    const record = await this.inspect(name, context.signal);
+    if (!record) throw sandboxNotFoundError(`VM computer ${name} no longer exists`);
+    const published = record.configuration?.publishedPorts?.find(
+      (entry) =>
+        entry.containerPort === port && Number.isInteger(entry.hostPort) && entry.hostPort! > 0,
+    )?.hostPort;
+    if (published !== undefined) return `http://127.0.0.1:${published}`;
+    return super.screenOrigin(computer, port, context);
   }
 
   protected async screenAddress(computer: ComputerRef, { signal }: AdapterContext) {

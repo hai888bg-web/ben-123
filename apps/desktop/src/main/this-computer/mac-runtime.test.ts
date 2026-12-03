@@ -528,6 +528,25 @@ describe("readServerBundle", () => {
     expect(local?.file).toBe(archive);
     expect(local?.version).toMatch(/^local-1-\d+$/);
   });
+
+  it("reads a local bundled server archive name in packaged resources", async () => {
+    await writeFile(
+      path.join(dir, "server-bundle.json"),
+      JSON.stringify({ file: "local-server.tar.xz", version: "0.18.0-local.1" }),
+    );
+    await expect(readServerBundle({ resourcesPath: dir, packaged: true })).resolves.toEqual({
+      version: "0.18.0-local.1",
+      file: path.join(dir, "local-server.tar.xz"),
+    });
+  });
+
+  it("refuses local archive traversal in server-bundle.json", async () => {
+    await writeFile(
+      path.join(dir, "server-bundle.json"),
+      JSON.stringify({ file: "../escape.tar.xz", version: "0.18.0-local.1" }),
+    );
+    await expect(readServerBundle({ resourcesPath: dir, packaged: true })).resolves.toBeNull();
+  });
 });
 
 describe("fetchServerBundle", () => {

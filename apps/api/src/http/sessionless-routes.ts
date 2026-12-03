@@ -46,6 +46,9 @@ export const SESSIONLESS_ROUTES: Readonly<Record<string, string>> = {
     "a fixed mobile relay or one-time Desktop loopback state; web completion requires the initiating user",
   "GET /api/meetings/calendar/oauth/desktop":
     "a short-lived opaque state tied to the initiating Desktop sign-in session",
+  "GET /duy-youtube/privacy": "public: channel console privacy policy notice, no user data",
+  "GET /duy-youtube/oauth/callback":
+    "a one-time expiring state token bound to the initiating user's OAuth flow",
   "GET /api/v1/messaging/install/slack/callback":
     "none: redirects to the web app, where the signed-in installer finishes; no database",
   "GET /api/v1/billing/return?client=mobile":

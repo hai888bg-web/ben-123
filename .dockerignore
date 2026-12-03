@@ -4,6 +4,8 @@
 .turbo
 .cache
 .DS_Store
+._*
+**/._*
 .env
 .env.*
 node_modules
@@ -47,4 +49,8 @@ verify-report
 .tmp
 .playwright-cli
 .deploy.lock
+.last-deployed-revision
+
+# Operator-owned private Skill packages must never be built or committed.
+private-skills/
 .last-deployed-revision

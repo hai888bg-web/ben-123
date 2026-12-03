@@ -257,7 +257,7 @@ describe("Parallel through the ordinary bot caller", () => {
           fixture.peer.requests.every(
             (request) =>
               request.url === "https://mcp.parallel.ai/mcp" &&
-              request.headers.get("user-agent")?.startsWith("Rakazo/") &&
+              request.headers.get("user-agent")?.startsWith("HT-Group/") &&
               !request.headers.has("authorization"),
           ),
         ).toBe(true);

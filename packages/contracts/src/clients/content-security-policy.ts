@@ -136,7 +136,7 @@ export const APP_CONTENT_SECURITY_POLICY = appContentSecurityPolicy();
 const HTML_VIEWER_CONTENT_SECURITY_POLICY = serialize({ "frame-ancestors": ["'self'"] });
 
 // Proxied responses keep their own headers; the screen proxy sets its own sandbox policy.
-const PASSTHROUGH_PREFIXES = ["/api", "/rpc", "/novnc"];
+const PASSTHROUGH_PREFIXES = ["/api", "/rpc", "/novnc", "/duy-youtube"];
 
 /** The policy header for a served path, or null when the response must keep its own policy. */
 export function contentSecurityPolicyFor(

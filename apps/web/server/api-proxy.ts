@@ -17,6 +17,7 @@ export const DEVICE_SOCKET = `^${USER_DEVICE_CONNECT_PATH}(?:\\?|$)`;
  */
 export const API_ROUTES: Readonly<Record<string, boolean>> = {
   "/api": false,
+  "/health": false,
   [DEVICE_SOCKET]: true,
   "/rpc": false,
   // Native app domain association, served by the API from deployment settings.
@@ -24,6 +25,7 @@ export const API_ROUTES: Readonly<Record<string, boolean>> = {
   "/.well-known/assetlinks.json": false,
   [BOT_MCP_ISSUER_METADATA_PATH]: false,
   [BOT_MCP_RESOURCE_METADATA_PATH]: false,
+  "^/duy-youtube(?:/|$|\\?)": false,
 };
 
 /** Whether the API takes this request, or with `upgrade`, this upgrade; matched as Vite does. */

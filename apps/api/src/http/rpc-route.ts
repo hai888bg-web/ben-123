@@ -13,6 +13,7 @@ import {
   requestHitDatabaseOutage,
 } from "../rpc-errors.js";
 import { clientBuildMiddleware, readDeployedWebBuild } from "./client-build.js";
+import { requestClientIp } from "./client-ip.js";
 import { rpcBodyLimit } from "./request-body-limit.js";
 
 /** `/rpc/*`: every procedure, with the signed-in member it acts as. */
@@ -52,11 +53,15 @@ export function mountRpcRoute(
     if (actor) {
       enrichLogContext({ "user.id": actor.userId, "space.id": actor.spaceId });
     }
+    const deviceId = c.req.header("x-rakazo-device-id")?.trim() || undefined;
+    const clientIp = requestClientIp(c);
     const { matched, response } = await rpc.handle(c.req.raw, {
       prefix: "/rpc",
       context: {
         actor,
         sessionId: session?.sessionId,
+        deviceId,
+        clientIp,
         browserSessionCookie: c.req.header("authorization") ? undefined : c.req.header("cookie"),
         nativeSessionId:
           c.req.header("origin") === "rakazo://" &&

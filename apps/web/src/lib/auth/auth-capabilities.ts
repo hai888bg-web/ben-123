@@ -14,7 +14,8 @@ export function fetchAuthCapabilities(): Promise<AuthCapabilities> {
   capabilitiesRequest ??= loadAuthCapabilities().then(
     (capabilities) => {
       if (
-        capabilities.registrationOpen !== undefined ||
+        // Registration closes once the first account exists, so re-read while it is still open.
+        capabilities.registrationOpen === true ||
         (capabilities.sso && capabilities.sso.availability !== "available")
       ) {
         capabilitiesRequest = undefined;

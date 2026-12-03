@@ -14,6 +14,7 @@ import {
   hostComputerFileTooLargeMessage,
   hostComputerRequest,
 } from "./host-computer-protocol.js";
+import { runLocalAiGateway } from "./local-ai-device-gateway.js";
 
 /** Where one request's frames go. A write may wait for the transport to drain. */
 export interface HostComputerSink {
@@ -78,6 +79,9 @@ export function createHostComputerRunner(options: { root: string; screen?: HostS
         break;
       case "screenAct":
         yield await screen().act(scope, input.app, input.actions);
+        break;
+      case "localAiGateway":
+        yield* runLocalAiGateway(input.gateway, context.signal);
         break;
       case "environment":
         yield await provider.environment();

@@ -12,14 +12,14 @@ cp logins.example.json logins.json
 node gateway.ts serve
 ```
 
-It listens on `127.0.0.1:8787` (change with `--port` and `--host`). On Linux, a Rakazo running in
+It listens on `127.0.0.1:8787` (change with `--port` and `--host`). On Linux, a HT-Group running in
 Docker can't reach the host's loopback: listen on the Docker bridge address instead, for example
 `--host 172.17.0.1`.
 
-## Connect Rakazo
+## Connect HT-Group
 
 1. Set `RAKAZO_CREDENTIAL_PROVIDER_ORIGINS` on the API and the worker, then restart them:
-   `http://127.0.0.1:8787`, or `http://host.docker.internal:8787` when Rakazo runs in Docker.
+   `http://127.0.0.1:8787`, or `http://host.docker.internal:8787` when HT-Group runs in Docker.
 2. In Settings → Vault → Credential providers, connect that origin and choose **Pair**. Copy the
    pairing string, run `node gateway.ts pair` in a second terminal and paste it. It is saved in
    `pairing.json`, readable only by you. `node gateway.ts unpair` forgets it.
@@ -50,7 +50,7 @@ ask again: the login is still listed, but the gateway refuses the fill and nothi
   The catalog lists a login with the sites its rules name; a fill or code needs a rule for the
   login, the site and the bot.
 
-Edits apply on the next request. Rakazo reads the catalog again after 10 minutes, or at once with
+Edits apply on the next request. HT-Group reads the catalog again after 10 minutes, or at once with
 **Refresh items**. Each request prints one audit line with its result and ids, never a value.
 
 ## What a real gateway adds

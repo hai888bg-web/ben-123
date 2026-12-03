@@ -1,7 +1,7 @@
 # External credential providers
 
 A deployment can let people fill website logins from a password manager they run themselves,
-without saving the passwords in Rakazo. A small gateway next to the password manager (the
+without saving the passwords in HT-Group. A small gateway next to the password manager (the
 _provider_) answers signed requests over a private address. The vault keeps a _reference_ to one
 of the provider's items, and a fill fetches the item's fields for one `browser_act` call. Nothing
 of the value is stored, not even for the rest of the run. A provider can also make the item's
@@ -120,7 +120,7 @@ login whose provider makes no codes is refused before the gate, a code past its 
 not typed, and codes stop after a site keeps asking for them, as with a saved key.
 
 A provider login's values are hidden from the model's view of the run that filled them only:
-Rakazo keeps no copy, so a later run cannot recognize them. Fill only fields a site does not
+HT-Group keeps no copy, so a later run cannot recognize them. Fill only fields a site does not
 show back after sign-in.
 
 Any failure types nothing: the call reports "This login could not be loaded from its provider" and

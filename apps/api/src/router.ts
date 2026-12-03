@@ -20,6 +20,7 @@ import type {
   EncryptedSecretStore,
   FaviconResolver,
   IntegrationProviderSettings,
+  LocalAiGatewayTransport,
   McpConnector,
   McpEventClient,
   McpOAuthBroker,
@@ -38,6 +39,7 @@ import type {
   RemoteConnectorDependencies,
   TicketChangeNotifier,
   UserCloudAgents,
+  UserDeviceDisconnectMode,
   UserDeviceGateway,
   verifyModelServesAgents,
   WorkActivities,
@@ -65,6 +67,7 @@ import { connectionsRoutes } from "./routes/connections.js";
 import { contentRoutes } from "./routes/content.js";
 import { createRouterContext } from "./routes/context.js";
 import { credentialProviderRoutes } from "./routes/credential-providers.js";
+import { enterpriseRoutes } from "./routes/enterprise.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { messagingRoutes } from "./routes/messaging.js";
@@ -124,6 +127,10 @@ export interface RouterDeps {
   planLimits?: PlanLimitsReader;
   /** HTTP transport for model connection checks and catalog probes. */
   modelConnectionFetch?: typeof fetch;
+  /** Tunnel transport for loopback OpenAI-compatible gateways on paired client machines. */
+  localAiGateway?: LocalAiGatewayTransport;
+  /** Immediately disconnects a user's paired HTG worker sockets on license lock or deletion. */
+  htgWorkerDisconnect?: (userId: string, mode?: UserDeviceDisconnectMode) => Promise<void>;
   /** One real request proving a newly keyed model can serve agents; absent skips it. */
   modelConnectionCheck?: typeof verifyModelServesAgents;
   /** Site icons for links; defaults to the per-process cache that fetches them. */
@@ -232,6 +239,7 @@ export function createRouter(deps: RouterDeps) {
     ...paymentWalletRoutes(ctx),
     ...spendingLimitRoutes(ctx),
     ...credentialProviderRoutes(ctx),
+    ...enterpriseRoutes(ctx),
   });
 }
 

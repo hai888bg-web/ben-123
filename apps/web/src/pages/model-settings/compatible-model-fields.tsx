@@ -12,10 +12,12 @@ import {
 } from "@rakazo/ui-web";
 import type { ReactNode } from "react";
 import { ModelHeadersEditor } from "../../components/models/ModelHeadersEditor";
+import { DesktopAiGatewayPanel } from "./ai-gateway-panel";
 
 import type { ModelSettingsState } from "./use-model-settings";
 
 export function CompatibleModelFields({
+  apiKey = "",
   keyField,
   resetOpenAiCompatibleProbe,
   headerRows,
@@ -39,6 +41,7 @@ export function CompatibleModelFields({
   setEnabledModelIds,
   setError,
   setNotice,
+  updateApiKey,
   updateApiProtocol,
   updateBaseUrl,
 }: Pick<
@@ -67,7 +70,8 @@ export function CompatibleModelFields({
   | "setNotice"
   | "updateApiProtocol"
   | "updateBaseUrl"
-> & { keyField?: ReactNode }) {
+> &
+  Partial<Pick<ModelSettingsState, "apiKey" | "updateApiKey">> & { keyField?: ReactNode }) {
   const { t } = useLingui();
   const {
     query,
@@ -84,6 +88,19 @@ export function CompatibleModelFields({
   return (
     <div className="block text-body text-muted-foreground">
       {endpointPreset ? null : (
+        <DesktopAiGatewayPanel
+          baseUrl={baseUrl}
+          apiKey={apiKey}
+          modelId={modelId}
+          busy={busy}
+          hasSavedCredential={Boolean(credential)}
+          updateBaseUrl={updateBaseUrl}
+          updateApiKey={updateApiKey ?? (() => undefined)}
+          setModelId={setModelId}
+          discoverModels={discoverModels}
+        />
+      )}
+      {endpointPreset && !endpointPreset.editableBaseUrl ? null : (
         <label className="block" htmlFor="model-base-url">
           <Trans>Server URL</Trans>
           <Input

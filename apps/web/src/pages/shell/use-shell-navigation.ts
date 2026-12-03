@@ -49,11 +49,11 @@ export function useShellNavigation() {
   searchParamsRef.current = searchParams;
   /** Automatic route repair preserves overlays without counting as newer user navigation. */
   const redirectKeepingOverlay = useCallback(
-    (pathname: string) =>
-      guardedNavigate(
-        { pathname, search: shellOverlaySearch(searchParamsRef.current) },
-        { replace: true },
-      ),
+    (pathname: string) => {
+      const search = shellOverlaySearch(searchParamsRef.current);
+      if (window.location.pathname === pathname && window.location.search === search) return;
+      guardedNavigate({ pathname, search }, { replace: true });
+    },
     [guardedNavigate],
   );
   const overlay = readShellOverlay(searchParams);

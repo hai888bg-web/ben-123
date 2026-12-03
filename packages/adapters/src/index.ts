@@ -57,6 +57,19 @@ export * from "./computers/computer-update.js";
 export * from "./computers/computer-wake.js";
 export * from "./computers/computer-workspace.js";
 export * from "./computers/host/host-computer-device.js";
+export type {
+  LocalAiGatewayPayload,
+  LocalAiGatewayStreamEvent,
+} from "./computers/host/host-computer-protocol.js";
+export {
+  FORBIDDEN_LOCAL_AI_PORTS,
+  localAiGatewayPayload,
+} from "./computers/host/host-computer-protocol.js";
+export type { LocalAiDeviceRequester } from "./computers/host/local-ai-device-gateway.js";
+export {
+  createUserDevicesLocalAiTransport,
+  runLocalAiGateway,
+} from "./computers/host/local-ai-device-gateway.js";
 export * from "./computers/host/user-device-emulator.js";
 export * from "./computers/host/user-device-gateway.js";
 export * from "./computers/host/user-device-protocol.js";
@@ -83,6 +96,7 @@ export * from "./credential-providers/external-login-use.js";
 export * from "./credential-providers/external-login-value.js";
 export * from "./credential-providers/provider-logins-sync.js";
 export * from "./credential-providers/strict-login-bot.js";
+export * from "./duy-channels/index.js";
 export * from "./email/email-emulator.js";
 export * from "./email/email-provider.js";
 export * from "./email/inbound-email.js";
@@ -166,6 +180,19 @@ export * from "./models/model-selection.js";
 export * from "./models/model-settings.js";
 export * from "./models/model-vision.js";
 export { MODEL_CANNOT_SEE_MESSAGE } from "./models/model-vision.prompt.js";
+export type {
+  CreateLocalAiGatewayFetchOptions,
+  LocalAiGatewayRequest,
+  LocalAiGatewayStreamResponse,
+  LocalAiGatewayTransport,
+} from "./network/local-ai-gateway-fetch.js";
+export {
+  createLocalAiGatewayFetch,
+  isBlockedNonLoopbackGatewayUrl,
+  LOCAL_AI_GATEWAY_MAX_REQUEST_BYTES,
+  resolveLocalAiGatewayTargetUrl,
+  validateLocalAiGatewayUrl,
+} from "./network/local-ai-gateway-fetch.js";
 export { dispatcherFetch } from "./network/undici-fetch.js";
 export * from "./notifications/expo-push.js";
 export * from "./notifications/push-token-store.js";
@@ -222,6 +249,8 @@ export * from "./providers/web/fake/fake-web.js";
 export * from "./providers/web/keenable/keenable-web.js";
 export * from "./providers/web/keyless-http/keyless-http-web.js";
 export * from "./providers/web/parallel/parallel-web.js";
+export * from "./routines/employee-workflow-gate.js";
+export { startHtgNativeDispatch } from "./routines/htg-native-dispatch.js";
 export * from "./routines/release-watch.js";
 export { releaseRoutineBackoffs } from "./routines/routine-backoff.js";
 export {
@@ -355,6 +384,7 @@ export * from "./tools/fleet-tools.js";
 export { isLazyCatalogControlRoute } from "./tools/lazy-tool-catalog.js";
 export * from "./tools/schedule-tools.js";
 export * from "./tools/skill-tools.js";
+export * from "./voice/bot-narration-voice.js";
 export * from "./voice/voice-factory.js";
 export { VoiceProviderRefusedError, VoiceProviderUnavailableError } from "./voice/voice-http.js";
 export * from "./voice/voice-model-connection.js";

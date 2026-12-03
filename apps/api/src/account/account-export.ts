@@ -12,12 +12,14 @@ import {
   ACCOUNT_EXPORT_MAX_HOME_FILE_BYTES,
   ACCOUNT_EXPORT_VERSION,
   accountExportPaths,
+  ENTERPRISE_ERROR_CODES,
 } from "@rakazo/contracts";
 import type { AccountExportSource, PrismaClient } from "@rakazo/db";
 import {
   accountDeactivated,
   parseComputerMode,
   readAccountExport,
+  runAsSystem,
   runAsTenant,
   runGeneratorAsTenant,
 } from "@rakazo/db";
@@ -276,6 +278,89 @@ export function accountExportFilename(now = new Date()): string {
   return `rakazo-export-${now.toISOString().slice(0, 10)}.zip`;
 }
 
+export async function checkEnterpriseExportImportAccess(
+  prisma: PrismaClient,
+  userId: string,
+): Promise<{ status: 403; code: string; message: string } | null> {
+  if (!prisma?.employeeLicense?.findFirst) return null;
+  const adminEmails = new Set(
+    (process.env.RAKAZO_ADMIN_EMAILS ?? "")
+      .split(/[\s,]+/)
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  return runAsSystem("check enterprise export/import access", async () => {
+    if (adminEmails.size > 0 && prisma.user?.findUnique) {
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { email: true, emailVerified: true },
+      });
+      if (user?.emailVerified && adminEmails.has(user.email.trim().toLowerCase())) {
+        return null;
+      }
+    }
+    const license = await prisma.employeeLicense.findFirst({
+      where: { userId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { systemRole: true, status: true, expiresAt: true },
+    });
+    if (!license) {
+      if (prisma.member?.findFirst) {
+        const enterpriseMember = await prisma.member.findFirst({
+          where: {
+            userId,
+            role: { not: "owner" },
+            organization: {
+              OR: [{ employeeLicenses: { some: {} } }, { departments: { some: {} } }],
+            },
+          },
+          select: { id: true },
+        });
+        if (enterpriseMember) {
+          return {
+            status: 403,
+            code: ENTERPRISE_ERROR_CODES.LICENSE_INVALID,
+            message: "No active license found for this organization.",
+          };
+        }
+      }
+      return null;
+    }
+    if (license.systemRole === "EMPLOYEE" || license.systemRole === "REVIEWER") {
+      return {
+        status: 403,
+        code: ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+        message: "Employees and reviewers cannot export or import account or audit data.",
+      };
+    }
+    if (license.status === "REVOKED") {
+      return {
+        status: 403,
+        code: ENTERPRISE_ERROR_CODES.LICENSE_REVOKED,
+        message: "Your license has been revoked.",
+      };
+    }
+    if (license.status === "SUSPENDED") {
+      return {
+        status: 403,
+        code: ENTERPRISE_ERROR_CODES.LICENSE_SUSPENDED,
+        message: "Your license is suspended.",
+      };
+    }
+    if (
+      license.status === "EXPIRED" ||
+      (license.expiresAt && license.expiresAt.getTime() <= Date.now())
+    ) {
+      return {
+        status: 403,
+        code: ENTERPRISE_ERROR_CODES.LICENSE_EXPIRED,
+        message: "Your license has expired.",
+      };
+    }
+    return null;
+  });
+}
+
 /**
  * `GET /api/account/export?token=`: a plain navigation, so the browser or Electron saves the
  * download itself. The one-time token from `export.accountToken` is the only credential.
@@ -292,6 +377,12 @@ export function mountAccountExportRoute(
     // A link issued just before the account was deactivated no longer downloads it.
     if (!userId || (await accountDeactivated(deps.prisma, userId)))
       return c.text("Export link expired", 410, { "cache-control": "no-store" });
+    const denial = await checkEnterpriseExportImportAccess(deps.prisma, userId);
+    if (denial) {
+      return c.json({ error: denial.message, code: denial.code }, denial.status, {
+        "cache-control": "no-store",
+      });
+    }
     const now = new Date();
     const source = await readAccountExport(deps.prisma, userId);
     const signal = c.req.raw.signal;

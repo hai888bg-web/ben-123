@@ -1,8 +1,8 @@
 import { planLimitsReader, readMemberPlanLimits, resolveBotWorkspacePath } from "@rakazo/adapters";
-import type { ExportManifest, UsageRecord } from "@rakazo/contracts";
+import type { Actor, ExportManifest, UsageRecord } from "@rakazo/contracts";
 import { attachmentMaxBytes, resolveBotAvatarSet } from "@rakazo/contracts";
 import { AttachmentValidationError, ClientError } from "@rakazo/core";
-import { IsolationError, LISTED_ARTIFACT, parseComputerMode } from "@rakazo/db";
+import { IsolationError, LISTED_ARTIFACT, parseComputerMode, runAsTenant } from "@rakazo/db";
 import { requireIdentityConfirmation } from "../auth/identity-confirmation.js";
 import { MEDIA_OPERATION_KINDS, readUsageBreakdown } from "../billing/usage-breakdown.js";
 import {
@@ -17,61 +17,107 @@ import {
 import { querySpaceSearch } from "../content/search.js";
 import { listSpaceRuns } from "../threads/runs.js";
 import { loadAllMessages } from "../threads/thread-message-pages.js";
+import {
+  assertNotEmployee,
+  isEmployeeRoleContext,
+  listEmployeeGrantedBotIds,
+  resolveEmployeeBotAccess,
+} from "../threads/thread-target.js";
 import type { RouterContext } from "./context.js";
 
 const EXPORT_MESSAGE_PAGE_SIZE = 500;
 
 export function contentRoutes(ctx: RouterContext) {
   const { deps, repos, favicons, groupRepos, authed, refreshExpiredCredential } = ctx;
+  const resolveBotActor = async (
+    actor: Actor,
+    enterprise: Parameters<typeof assertNotEmployee>[0],
+    botId: string,
+  ) => {
+    if (!isEmployeeRoleContext(enterprise)) return actor;
+    const { spaceId } = await resolveEmployeeBotAccess(deps.prisma, actor, enterprise, botId);
+    return spaceId !== actor.spaceId ? { ...actor, spaceId } : actor;
+  };
   return {
     artifacts: {
       list: authed.artifacts.list.handler(async ({ context, input }) => {
-        await repos.getBot(context.actor, input.botId);
-        const rows = await deps.prisma.artifact.findMany({
-          where: {
-            botId: input.botId,
-            groupId: null,
-            spaceId: context.actor.spaceId,
-            ...LISTED_ARTIFACT,
-          },
-        });
-        return rows.map((row) => ({
-          id: row.id,
-          botId: row.botId,
-          groupId: row.groupId,
-          runId: row.runId,
-          name: row.name,
-          description: row.description,
-          mimeType: row.mimeType,
-          size: row.size,
-          version: row.version,
-          createdAt: row.createdAt.toISOString(),
-        }));
+        const targetActor = await resolveBotActor(context.actor, context.enterprise, input.botId);
+        const runAction = async () => {
+          await repos.getBot(targetActor, input.botId);
+          const rows = await deps.prisma.artifact.findMany({
+            where: {
+              botId: input.botId,
+              groupId: null,
+              spaceId: targetActor.spaceId,
+              ...LISTED_ARTIFACT,
+            },
+          });
+          return rows.map((row) => ({
+            id: row.id,
+            botId: row.botId,
+            groupId: row.groupId,
+            runId: row.runId,
+            name: row.name,
+            description: row.description,
+            mimeType: row.mimeType,
+            size: row.size,
+            version: row.version,
+            createdAt: row.createdAt.toISOString(),
+          }));
+        };
+        return targetActor.spaceId !== context.actor.spaceId
+          ? runAsTenant(targetActor, runAction)
+          : runAction();
       }),
       listSpace: authed.artifacts.listSpace.handler(async ({ context, input }) => {
-        if (input.botId) await repos.getBot(context.actor, input.botId);
-        return listSpaceArtifacts(deps, context.actor, input);
+        if (input.botId) {
+          const targetActor = await resolveBotActor(context.actor, context.enterprise, input.botId);
+          const runAction = async () => {
+            await repos.getBot(targetActor, input.botId!);
+            return listSpaceArtifacts(deps, targetActor, input);
+          };
+          return targetActor.spaceId !== context.actor.spaceId
+            ? runAsTenant(targetActor, runAction)
+            : runAction();
+        }
+        const result = await listSpaceArtifacts(deps, context.actor, input);
+        if (!isEmployeeRoleContext(context.enterprise)) return result;
+        const granted = new Set(
+          await listEmployeeGrantedBotIds(deps.prisma, context.actor, context.enterprise),
+        );
+        return {
+          ...result,
+          items: result.items.filter((item) => item.botId !== null && granted.has(item.botId)),
+        };
       }),
       listVersions: authed.artifacts.listVersions.handler(async ({ context, input }) => {
         return listArtifactVersions(deps, context.actor, input);
       }),
       create: authed.artifacts.create.handler(async ({ context, input }) => {
-        const botId = input.botId
-          ? (await repos.getBot(context.actor, input.botId)).id
-          : (await groupRepos.getGroupTarget(context.actor, input.groupId!)).members[0]?.bot.id;
-        if (!botId) throw new IsolationError();
-        try {
-          return await createOwnedArtifact(
-            { ...deps, maxUploadSizeBytes: attachmentMaxBytes(deps.env) },
-            context.actor,
-            { ...input, botId },
-          );
-        } catch (error) {
-          if (error instanceof AttachmentValidationError) {
-            throw new ClientError("BAD_REQUEST", error.message);
+        const targetActor = input.botId
+          ? await resolveBotActor(context.actor, context.enterprise, input.botId)
+          : context.actor;
+        const runAction = async () => {
+          const botId = input.botId
+            ? (await repos.getBot(targetActor, input.botId)).id
+            : (await groupRepos.getGroupTarget(targetActor, input.groupId!)).members[0]?.bot.id;
+          if (!botId) throw new IsolationError();
+          try {
+            return await createOwnedArtifact(
+              { ...deps, maxUploadSizeBytes: attachmentMaxBytes(deps.env) },
+              targetActor,
+              { ...input, botId },
+            );
+          } catch (error) {
+            if (error instanceof AttachmentValidationError) {
+              throw new ClientError("BAD_REQUEST", error.message);
+            }
+            throw error;
           }
-          throw error;
-        }
+        };
+        return targetActor.spaceId !== context.actor.spaceId
+          ? runAsTenant(targetActor, runAction)
+          : runAction();
       }),
       get: authed.artifacts.get.handler(async ({ context, input }) => {
         if (input.groupId) {
@@ -84,16 +130,22 @@ export function contentRoutes(ctx: RouterContext) {
             contextBotId,
           });
         }
-        await repos.getBot(context.actor, input.botId!);
-        try {
-          return await getOwnedArtifact(deps, context.actor, {
-            botId: input.botId!,
-            artifactId: input.artifactId,
-          });
-        } catch (error) {
-          if (error instanceof IsolationError) throw error;
-          throw error;
-        }
+        const targetActor = await resolveBotActor(context.actor, context.enterprise, input.botId!);
+        const runAction = async () => {
+          await repos.getBot(targetActor, input.botId!);
+          try {
+            return await getOwnedArtifact(deps, targetActor, {
+              botId: input.botId!,
+              artifactId: input.artifactId,
+            });
+          } catch (error) {
+            if (error instanceof IsolationError) throw error;
+            throw error;
+          }
+        };
+        return targetActor.spaceId !== context.actor.spaceId
+          ? runAsTenant(targetActor, runAction)
+          : runAction();
       }),
       getById: authed.artifacts.getById.handler(async ({ context, input }) => {
         return getSpaceArtifactById(deps, context.actor, input);
@@ -232,6 +284,7 @@ export function contentRoutes(ctx: RouterContext) {
     },
     export: {
       bot: authed.export.bot.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         const bot = await repos.getBot(context.actor, input.botId);
         if (!bot.thread || !bot.computer) throw new IsolationError();
         const homeKey = bot.computer.homeKey;
@@ -286,22 +339,41 @@ export function contentRoutes(ctx: RouterContext) {
         };
       }),
       accountToken: authed.export.accountToken.handler(async ({ context }) => {
+        assertNotEmployee(context.enterprise);
         await requireIdentityConfirmation(deps.auth, context);
         return { token: await deps.auth.issueAccountExportToken(context.actor.userId) };
       }),
     },
     search: {
-      query: authed.search.query.handler(async ({ context, input }) => ({
-        hits: await querySpaceSearch(deps.prisma, context.actor, input.q, context.signal),
-      })),
+      query: authed.search.query.handler(async ({ context, input }) => {
+        const hits = await querySpaceSearch(deps.prisma, context.actor, input.q, context.signal);
+        if (!isEmployeeRoleContext(context.enterprise)) return { hits };
+        const granted = new Set(
+          await listEmployeeGrantedBotIds(deps.prisma, context.actor, context.enterprise),
+        );
+        return {
+          hits: hits.filter(
+            (hit) =>
+              hit.kind !== "routine" &&
+              hit.botId !== undefined &&
+              hit.botId !== null &&
+              granted.has(hit.botId),
+          ),
+        };
+      }),
     },
     links: {
       favicon: authed.links.favicon.handler(async ({ input }) => favicons.favicon(input.origin)),
     },
     runs: {
-      list: authed.runs.list.handler(async ({ context, input }) => ({
-        runs: await listSpaceRuns(deps.prisma, context.actor, input.filter, input.status),
-      })),
+      list: authed.runs.list.handler(async ({ context, input }) => {
+        const runs = await listSpaceRuns(deps.prisma, context.actor, input.filter, input.status);
+        if (!isEmployeeRoleContext(context.enterprise)) return { runs };
+        const granted = new Set(
+          await listEmployeeGrantedBotIds(deps.prisma, context.actor, context.enterprise),
+        );
+        return { runs: runs.filter((run) => granted.has(run.botId)) };
+      }),
     },
   };
 }

@@ -34,6 +34,9 @@ import {
 import { deliverFinishedShells } from "../../computers/sandbox/shell-command-stream.js";
 import { withAutomatedLabels } from "../../messaging/automated-messages.js";
 import { withCloudflareAuth } from "../../models/endpoints/cloudflare-ai-gateway.js";
+import type { LocalAiGatewayTransport } from "../../network/local-ai-gateway-fetch.js";
+import { createLocalAiGatewayFetch } from "../../network/local-ai-gateway-fetch.js";
+import { dispatcherFetch } from "../../network/undici-fetch.js";
 import {
   CUT_REPLY_CONTINUATION_PROMPT,
   cutReplyAtLimitPrompt,
@@ -60,6 +63,7 @@ import { attachRejectedRequests, rejectedRequestsOf } from "../provider-request-
 import { fallbackSystemPrompt } from "../runtime.prompt.js";
 import { withoutThinkingFrom } from "../thinking-signatures.js";
 import { withModelServerCheck } from "./models/pi-model-server-check.js";
+import { OPENAI_COMPATIBLE_PROVIDER_ID } from "./models/pi-openai-compatible-provider.js";
 import { estimatePiImageTokens } from "./pi-image-context.js";
 import {
   ANSWERED_ON_RESUME,
@@ -146,10 +150,12 @@ export interface PiAgentRuntimeOptions {
   sessionRoot?: string;
   /** Explicit transport for tests and synthetic wire diagnostics. */
   modelFetch?: typeof globalThis.fetch;
+  /** Tunnel transport for loopback gateways on paired client machines. */
+  localAiGateway?: LocalAiGatewayTransport;
   modelCallObserver?: ModelCallObserver;
   /** Sanitized per-call selection telemetry; never includes prompt or credentials. */
   onContextDecision?: (
-    decision: RuntimeContextDecision & {
+    selection: RuntimeContextDecision & {
       runId: string;
       agentId?: string;
       usage: AgentUsage;
@@ -160,6 +166,7 @@ export interface PiAgentRuntimeOptions {
 export class PiAgentRuntime implements AgentRuntime {
   private readonly sessionRecorder?: PiSessionRecorder;
   private readonly modelFetch?: typeof globalThis.fetch;
+  private readonly localAiGateway?: LocalAiGatewayTransport;
   private readonly modelCallObserver?: ModelCallObserver;
   private readonly onContextDecision?: PiAgentRuntimeOptions["onContextDecision"];
 
@@ -167,6 +174,7 @@ export class PiAgentRuntime implements AgentRuntime {
     // A mistyped cap fails when the worker or API starts, not on the first tool call.
     maxToolCallsPerTurn();
     this.modelFetch = options.modelFetch;
+    this.localAiGateway = options.localAiGateway;
     this.modelCallObserver = options.modelCallObserver;
     this.onContextDecision = options.onContextDecision;
     this.sessionRecorder = options.sessionRoot
@@ -493,12 +501,28 @@ export class PiAgentRuntime implements AgentRuntime {
             if (hasCurrentImages && !target.model.input.includes("image")) {
               throw new Error(MODEL_IMAGE_INPUT_ERROR);
             }
+            const gatewayUserId = target.config.credentialOwnerUserId ?? context?.userId;
+            const targetOptions =
+              this.localAiGateway &&
+              gatewayUserId &&
+              target.model.provider === OPENAI_COMPATIBLE_PROVIDER_ID &&
+              !this.modelFetch &&
+              !options?.fetch
+                ? {
+                    ...options,
+                    fetch: createLocalAiGatewayFetch({
+                      transport: this.localAiGateway,
+                      userId: gatewayUserId,
+                      baseFetch: dispatcherFetch,
+                    }),
+                  }
+                : options;
             return withPiThinkingActivity(
               reliableModelStream(
                 target.models,
                 target.model,
                 ctx,
-                withCloudflareAuth(target.config, options),
+                withCloudflareAuth(target.config, targetOptions),
                 target.config.maxTokens,
                 () => target.credentials?.accessToken ?? target.apiKey,
                 (preparedOptions) =>

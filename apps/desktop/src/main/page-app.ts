@@ -30,7 +30,7 @@ import {
 import { launchedPageAppId } from "./page-apps/page-app-launch.js";
 import { systemWindowBackground } from "./windows/window-options.js";
 
-/** Set when a Windows or Linux launcher started Rakazo as this app; macOS apps are bundles. */
+/** Set when a Windows or Linux launcher started HT-Group as this app; macOS apps are bundles. */
 const launchedId = launchedPageAppId(process.argv, process.platform);
 const appData = app.getPath("appData");
 const configFile = path.join(
@@ -52,7 +52,7 @@ registerPageAppScheme();
 
 /**
  * Removes this app. Its data goes only with a revoked token: otherwise its token stays, and
- * Rakazo, finding the bundle or launcher gone, tries the revoke again on its next start.
+ * HT-Group, finding the bundle or launcher gone, tries the revoke again on its next start.
  */
 async function removeSelf(revoked: boolean) {
   // An app whose bundle or launcher could not be removed stays usable: its data goes only
@@ -154,7 +154,7 @@ async function start() {
         openInRakazo: () => {
           if (botId === null) return;
           const link = `rakazo://app/${encodeURIComponent(botId)}?page=${encodeURIComponent(pageId)}`;
-          void bestEffort("open page in Rakazo", shell.openExternal(link));
+          void bestEffort("open page in HT-Group", shell.openExternal(link));
         },
         reload: () => controller.refresh(true),
         uninstall: () => void uninstall(),

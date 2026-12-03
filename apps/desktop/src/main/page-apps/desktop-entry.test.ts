@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applicationsDir, desktopEntry } from "./desktop-entry.js";
 
 describe("desktopEntry", () => {
-  it("starts the app through Rakazo and groups its windows under the entry", () => {
+  it("starts the app through HT-Group and groups its windows under the entry", () => {
     expect(
       desktopEntry({
         appId: "app1",

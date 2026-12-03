@@ -73,6 +73,17 @@ const setupPageSync = <Method extends BridgeMethod>(): IpcChannel<Method> & { sy
   refused: null,
 });
 
+const AI_GATEWAY_UNAVAILABLE = {
+  available: false,
+  running: false,
+  baseUrl: "http://127.0.0.1:18331/v1",
+  apiKey: null,
+  port: 18331,
+  enginePort: 18317,
+  binaryFound: false,
+  error: null,
+  accounts: [],
+};
 const SETUP_NOT_ACTIVE = { ok: false, error: "Setup is not active." };
 
 type Desktop = { [Key in keyof RakazoDesktop]-?: NonNullable<RakazoDesktop[Key]> };
@@ -84,6 +95,20 @@ type Desktop = { [Key in keyof RakazoDesktop]-?: NonNullable<RakazoDesktop[Key]>
  * copies the preloads unbundled. `ipc-channels.test.ts` fails when the three disagree.
  */
 export const ipcChannels = {
+  "desktop.aiGateway.cancelLogin":
+    appPage<NonNullable<Desktop["aiGateway"]>["cancelLogin"]>(undefined),
+  "desktop.aiGateway.loginStatus": appPage<NonNullable<Desktop["aiGateway"]>["loginStatus"]>(null),
+  "desktop.aiGateway.removeAccount":
+    appPage<NonNullable<Desktop["aiGateway"]>["removeAccount"]>(AI_GATEWAY_UNAVAILABLE),
+  "desktop.aiGateway.restart":
+    appPage<NonNullable<Desktop["aiGateway"]>["restart"]>(AI_GATEWAY_UNAVAILABLE),
+  "desktop.aiGateway.sendLoginInput":
+    appPage<NonNullable<Desktop["aiGateway"]>["sendLoginInput"]>(null),
+  "desktop.aiGateway.startLogin": appPage<NonNullable<Desktop["aiGateway"]>["startLogin"]>(null),
+  "desktop.aiGateway.status":
+    appPage<NonNullable<Desktop["aiGateway"]>["status"]>(AI_GATEWAY_UNAVAILABLE),
+  "desktop.aiGateway.toggleAccount":
+    appPage<NonNullable<Desktop["aiGateway"]>["toggleAccount"]>(AI_GATEWAY_UNAVAILABLE),
   "desktop.appIcon.get": appPageLive<Desktop["appIcon"]["get"]>(),
   "desktop.appIcon.set": appPage<Desktop["appIcon"]["set"]>(false),
   "desktop.badge.set": appPage<Desktop["badge"]["set"]>(false),

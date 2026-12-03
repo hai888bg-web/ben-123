@@ -268,7 +268,7 @@ describe("Pi runtime errors", () => {
         allowPrivateEndpoint: true,
       });
       await expect(failure).rejects.toThrow(
-        `${provider.errorMessage}\nChecked again from inside Rakazo: the server answered with response code 200.`,
+        `${provider.errorMessage}\nChecked again from inside HT-Group: the server answered with response code 200.`,
       );
       await expect(failure).rejects.toBeInstanceOf(TransientModelError);
     } finally {
@@ -317,7 +317,7 @@ describe("Pi runtime errors", () => {
     await expect(failure).rejects.not.toBeInstanceOf(ModelAccountError);
   });
 
-  it("keeps a named provider's bare 400 a server error, since Rakazo may have built it wrong", async () => {
+  it("keeps a named provider's bare 400 a server error, since HT-Group may have built it wrong", async () => {
     provider.errorMessage = '400 "Invalid request parameters"';
     const failure = consume();
     await expect(failure).rejects.not.toBeInstanceOf(ModelAccountError);

@@ -673,6 +673,8 @@ export interface AgentRunModel {
   id: string;
   /** Opaque id of the stored connection serving it, so a model can fall back to another account. */
   connectionId?: string;
+  /** User id whose paired local gateway serves loopback requests on this connection. */
+  credentialOwnerUserId?: string;
   apiKey?: string;
   /** Cloudflare account id stored with a gateway BYOK credential. */
   accountId?: string;
@@ -1070,6 +1072,8 @@ export interface VoiceSynthesizeRequest {
   text: string;
   voiceId: string;
   apiKey: string;
+  /** Optional playback/reading speed multiplier when the provider supports it. */
+  speed?: number;
   /**
    * Connection speech model, for providers whose catalog entry sets `speechModel`. Without
    * one, each adapter uses its own default.

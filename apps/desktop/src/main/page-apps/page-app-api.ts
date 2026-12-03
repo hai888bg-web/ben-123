@@ -19,7 +19,7 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 
 /**
- * The view as this app reads it. An app is a copy of the Rakazo that made it and can trail the
+ * The view as this app reads it. An app is a copy of the HT-Group that made it and can trail the
  * server, so what a newer server adds (a field, an ability, an icon color) is left out, not refused.
  */
 export function readPageAppView(value: unknown): PageAppView {

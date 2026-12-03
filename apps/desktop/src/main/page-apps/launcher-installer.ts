@@ -31,7 +31,7 @@ export type PageAppLauncher = {
     icon: ReadonlyMap<number, Buffer>;
     dataDir: string;
   }) => Promise<string>;
-  /** Writes the launcher again when it no longer starts the running Rakazo, which moved. */
+  /** Writes the launcher again when it no longer starts the running HT-Group, which moved. */
   repoint: (app: InstalledPageApp, dataDir: string) => Promise<void>;
   remove: (launcher: string) => Promise<void>;
   /** The launcher that starts this app, wherever it is, for an app missing from the registry. */
@@ -94,7 +94,7 @@ type Registry = {
 };
 
 /**
- * Installs apps that are Rakazo itself started with the app's id: its config, token and icon
+ * Installs apps that are HT-Group itself started with the app's id: its config, token and icon
  * live in its data folder, and only a launcher is added for the system.
  */
 export function createLauncherInstaller(options: {
@@ -197,7 +197,7 @@ export function createLauncherInstaller(options: {
   }
 
   /**
-   * Points launchers at Rakazo again if it moved, and clears what removed apps left behind,
+   * Points launchers at HT-Group again if it moved, and clears what removed apps left behind,
    * including an app that uninstalled itself: its launcher and token are gone.
    */
   async function refresh() {

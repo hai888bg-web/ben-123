@@ -3,6 +3,7 @@ import { routineJobKey, routineWakeupJob } from "@rakazo/adapter-kit";
 import {
   botEventRoutines,
   firstWatchCheck,
+  hasProtectedRoutineStep,
   hasRoutineEvents,
   isMcpEventRetryable,
   listAgentSkillRecords,
@@ -11,6 +12,7 @@ import {
   ownerComputerRefusal,
   parseRoutineWatch,
   postRoutineNotice,
+  prepareEmployeeWorkflow,
   RoutineWatchError,
   routineComputerFingerprint,
   routineEditChange,
@@ -32,7 +34,7 @@ import {
   isOneShotRoutineCrons,
 } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { IsolationError, isRecordNotFound, Prisma } from "@rakazo/db";
+import { IsolationError, isRecordNotFound, Prisma, runAsSystem, runAsTenant } from "@rakazo/db";
 import { assertRoutineModel } from "../bots/model-pins.js";
 import { assertEmailTrigger } from "../email/bot-email-address.js";
 import { listRoutineRuns } from "../routines/routine-runs.js";
@@ -49,7 +51,20 @@ import {
   routineView,
   routineViews,
 } from "../routines/routines.js";
+import {
+  assertNotEmployee,
+  isEmployeeRoleContext,
+  listEmployeeGrantedBotsMeta,
+  resolveEmployeeBotAccess,
+} from "../threads/thread-target.js";
 import type { RouterContext } from "./context.js";
+import {
+  dailyWorkflowView,
+  queueDailyManualStart,
+  readDailyWorkflowStatus,
+} from "./routines-daily.js";
+
+export { dailyWorkflowView };
 
 /** A watch the caller wrote that cannot be checked is theirs to fix; anything else is a fault. */
 async function assertRoutineWatch(
@@ -78,6 +93,23 @@ async function readMcpEvents<T>(read: () => Promise<T>): Promise<T> {
 
 export function routinesRoutes(ctx: RouterContext) {
   const { deps, repos, announceRoutine, codexCatalog, agentSkills, authed } = ctx;
+
+  async function resolveEmployeeRoutineActor(
+    context: { actor: Actor; enterprise: Parameters<typeof isEmployeeRoleContext>[0] },
+    routineId: string,
+  ) {
+    const routine = await runAsSystem("lookup routine bot for employee access", () =>
+      deps.prisma.routine.findUnique({ where: { id: routineId }, select: { botId: true } }),
+    );
+    if (!routine) throw new IsolationError();
+    const { spaceId } = await resolveEmployeeBotAccess(
+      deps.prisma,
+      context.actor,
+      context.enterprise,
+      routine.botId,
+    );
+    return spaceId !== context.actor.spaceId ? { ...context.actor, spaceId } : context.actor;
+  }
 
   async function validateWatch(
     watch: RoutineWatch,
@@ -166,6 +198,40 @@ export function routinesRoutes(ctx: RouterContext) {
       }),
       listForMentions: authed.routines.listForMentions.handler(async ({ context, input }) => {
         const { actor } = context;
+        if (isEmployeeRoleContext(context.enterprise)) {
+          const granted = await listEmployeeGrantedBotsMeta(deps.prisma, actor, context.enterprise);
+          const requestedSet = new Set(input.botIds);
+          const allowedBots = granted.filter((bot) => requestedSet.has(bot.id));
+          if (allowedBots.length === 0) return [];
+          const bySpace = new Map<string, string[]>();
+          for (const bot of allowedBots) {
+            const list = bySpace.get(bot.spaceId) ?? [];
+            list.push(bot.id);
+            bySpace.set(bot.spaceId, list);
+          }
+          const views = (
+            await Promise.all(
+              [...bySpace.entries()].map(([spaceId, botIds]) => {
+                const ta = spaceId !== actor.spaceId ? { ...actor, spaceId } : actor;
+                return runAsTenant(ta, async () =>
+                  routineViews(
+                    deps,
+                    ta,
+                    await deps.prisma.routine.findMany({
+                      where: { botId: { in: botIds }, spaceId },
+                    }),
+                  ),
+                );
+              }),
+            )
+          )
+            .flat()
+            .map((routine) => ({ ...routine, prompt: "" }));
+          return allowedBots.map((bot) => ({
+            botId: bot.id,
+            routines: views.filter((routine) => routine.botId === bot.id),
+          }));
+        }
         // Same ownership predicates as getBot, so a batch never widens what routines/list allows.
         const bots = await deps.prisma.bot.findMany({
           where: {
@@ -185,14 +251,50 @@ export function routinesRoutes(ctx: RouterContext) {
           routines: views.filter((routine) => routine.botId === bot.id),
         }));
       }),
-      history: authed.routines.history.handler(async ({ context, input }) =>
-        listRoutineRuns(deps.prisma, context.actor, input.routineId, input.before, input.limit),
-      ),
+      history: authed.routines.history.handler(async ({ context, input }) => {
+        const employee = isEmployeeRoleContext(context.enterprise);
+        const target = employee
+          ? await resolveEmployeeRoutineActor(context, input.routineId)
+          : context.actor;
+        const exec = () =>
+          listRoutineRuns(deps.prisma, target, input.routineId, input.before, input.limit);
+        return employee ? runAsTenant(target, exec) : exec();
+      }),
       list: authed.routines.list.handler(async ({ context, input }) => {
-        const bot = await repos.getBot(context.actor, input.botId);
-        return listRoutinesDto(deps, context.actor, input.botId, new Map([[bot.id, bot.userId]]));
+        if (!isEmployeeRoleContext(context.enterprise)) {
+          const bot = await repos.getBot(context.actor, input.botId);
+          return listRoutinesDto(deps, context.actor, input.botId, new Map([[bot.id, bot.userId]]));
+        }
+        const { spaceId } = await resolveEmployeeBotAccess(
+          deps.prisma,
+          context.actor,
+          context.enterprise,
+          input.botId,
+        );
+        const target =
+          spaceId !== context.actor.spaceId ? { ...context.actor, spaceId } : context.actor;
+        return (
+          await runAsTenant(target, async () => {
+            const bot = await repos.getBot(target, input.botId);
+            return listRoutinesDto(deps, target, input.botId, new Map([[bot.id, bot.userId]]));
+          })
+        ).map((r) => ({ ...r, prompt: "" }));
+      }),
+      dailyStatus: authed.routines.dailyStatus.handler(async ({ context, input }) => {
+        const routine = await deps.prisma.routine.findFirst({
+          where: {
+            id: input.routineId,
+            userId: context.actor.userId,
+            spaceId: context.actor.spaceId,
+            bot: { archivedAt: null },
+          },
+          select: { id: true, userId: true, spaceId: true, botId: true, name: true },
+        });
+        if (!routine) throw new IsolationError();
+        return readDailyWorkflowStatus(deps.prisma, context.actor, routine);
       }),
       create: authed.routines.create.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         assertRoutineSchedule(input);
         const bot = await repos.getBot(context.actor, input.botId);
         // Webhook, GitHub, and email deliveries run as the bot's creator and select only their routines.
@@ -205,12 +307,20 @@ export function routinesRoutes(ctx: RouterContext) {
             "Only the bot's creator can add a webhook, GitHub, or email trigger to its routines.",
           );
         }
+        const gate = await prepareEmployeeWorkflow(deps.prisma, context.actor, input.prompt, {
+          active: input.active,
+          watch: Boolean(input.watch),
+        });
+        if ("error" in gate) throw new ClientError("FORBIDDEN", gate.error);
         if (input.watch) await validateWatch(input.watch, context.actor, bot);
         if (input.emailSenders) {
           await assertEmailTrigger(deps.prisma, deps.env.inboundEmailDomain, bot.id);
         }
         await assertRoutineModel(deps, context.actor, input, codexCatalog);
-        const data = routineRowData(context.actor, input, routineNextRunAt(input));
+        const data = {
+          ...routineRowData(context.actor, input, routineNextRunAt(input)),
+          prompt: gate.prompt,
+        };
         const endError = routineEndError(
           {
             ...data,
@@ -233,6 +343,7 @@ export function routinesRoutes(ctx: RouterContext) {
         return await routineView(deps, context.actor, row, new Map([[bot.id, bot.userId]]));
       }),
       update: authed.routines.update.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         // Archived bots keep their routines paused, so resolve an active parent before any write.
         const existing = await deps.prisma.routine.findFirst({
           where: {
@@ -307,6 +418,16 @@ export function routinesRoutes(ctx: RouterContext) {
         }
         const previousWatch = parseRoutineWatch(existing.watch);
         const watch = input.watch === undefined ? previousWatch : input.watch;
+        const gate = await prepareEmployeeWorkflow(
+          deps.prisma,
+          existing,
+          input.prompt ?? existing.prompt,
+          {
+            active,
+            watch: Boolean(watch),
+          },
+        );
+        if ("error" in gate) throw new ClientError("FORBIDDEN", gate.error);
         const watchChanged =
           input.watch !== undefined &&
           stableStringify(input.watch) !== stableStringify(previousWatch);
@@ -465,7 +586,10 @@ export function routinesRoutes(ctx: RouterContext) {
             },
             data: {
               name: input.name,
-              prompt: input.prompt,
+              prompt:
+                input.prompt !== undefined || gate.prompt !== existing.prompt
+                  ? gate.prompt
+                  : undefined,
               crons: input.crons,
               timezone: input.timezone,
               active: input.active,
@@ -557,6 +681,7 @@ export function routinesRoutes(ctx: RouterContext) {
         return await routineView(deps, context.actor, row, new Map([[bot.id, bot.userId]]));
       }),
       remove: authed.routines.remove.handler(async ({ context, input }) => {
+        assertNotEmployee(context.enterprise);
         // Any member can delete a routine, as they can turn it off.
         const existing = await deps.prisma.routine.findFirst({
           where: { id: input.routineId, spaceId: context.actor.spaceId },
@@ -574,41 +699,100 @@ export function routinesRoutes(ctx: RouterContext) {
         return { ok: true as const };
       }),
       testRun: authed.routines.testRun.handler(async ({ context, input }) => {
-        const nonce = input.clientNonce
-          ? routineTestRunNonce(context.actor, input.clientNonce)
-          : undefined;
-        const findExisting = (db: Pick<PrismaClient, "run"> = deps.prisma) =>
-          findRoutineTestRun(db, context.actor, input.routineId, nonce);
-        // Access is checked first, so a retry can't return a run for a bot the caller lost.
-        const target = await routineRunNowTarget(
-          deps.prisma,
-          repos,
-          context.actor,
-          input.routineId,
-        );
-        // The group chat a run went to, so the client can follow it there.
-        const runResult = (run: { id: string; thread: { groupId: string | null } }) => ({
-          runId: run.id,
-          groupId: run.thread.groupId,
-        });
-        const existing = await findExisting();
-        if (existing) return runResult(existing);
-        const skillRecords = await agentSkills.listWithContent(context.actor);
-        const prompt = expandSkillReferencesInPrompt(target.routine.prompt, skillRecords);
-        let run: { id: string; thread: { groupId: string | null } };
-        try {
-          // Task + run must commit together so a nonce collision cannot leave an orphan queued Task.
-          run = await deps.prisma.$transaction(async (tx) => {
-            const existing = await findExisting(tx);
-            return existing ?? createRoutineTestRun(tx, context.actor, target, prompt, nonce);
+        const employee = isEmployeeRoleContext(context.enterprise);
+        const actor = employee
+          ? await resolveEmployeeRoutineActor(context, input.routineId)
+          : context.actor;
+        const runAction = async () => {
+          const nonce = input.clientNonce
+            ? routineTestRunNonce(actor, input.clientNonce)
+            : undefined;
+          const findExisting = (db: Pick<PrismaClient, "run"> = deps.prisma) =>
+            findRoutineTestRun(db, actor, input.routineId, nonce);
+          // Access is checked first, so a retry can't return a run for a bot the caller lost.
+          const target = await routineRunNowTarget(deps.prisma, repos, actor, input.routineId);
+          // The group chat a run went to, so the client can follow it there.
+          const runResult = (run: { id: string; thread: { groupId: string | null } }) => ({
+            runId: run.id,
+            groupId: run.thread.groupId,
           });
-        } catch (error) {
+          const manualStart = Boolean(
+            input.clientNonce?.startsWith("htg-daily:") &&
+              target.routine.userId === actor.userId &&
+              target.routine.spaceId === actor.spaceId,
+          );
+          const armDailySchedule = async (tx: Prisma.TransactionClient | PrismaClient) => {
+            const r = target.routine;
+            const eligible =
+              manualStart && !r.active && r.crons.length > 0 && !isOneShotRoutineCrons(r.crons);
+            const nextAt = eligible
+              ? runBeforeEnd(nextRoutineDate(r.crons, r.timezone), r.endsAt)
+              : null;
+            if (!nextAt) return null;
+            const armed = await tx.routine.updateMany({
+              where: { id: r.id, active: false },
+              data: { active: true, nextRunAt: nextAt, resumeOnRestore: false },
+            });
+            return armed.count === 1 ? nextAt : null;
+          };
+          const finalizeRun = async (runId: string, armedNextRunAt: Date | null) => {
+            if (manualStart) await queueDailyManualStart(runId, actor, target.routine.botId);
+            if (armedNextRunAt) {
+              await deps.jobs.enqueue(routineWakeupJob(target.routine.id, armedNextRunAt));
+              await deps.events.append({
+                spaceId: actor.spaceId,
+                threadId: target.threadId,
+                botId: target.routine.botId,
+                type: "routine.updated",
+                payload: { routineId: target.routine.id, active: true },
+              });
+            }
+            await wakeRun(deps.jobs, runId);
+          };
           const existing = await findExisting();
-          if (existing) return runResult(existing);
-          throw error;
-        }
-        await wakeRun(deps.jobs, run.id);
-        return runResult(run);
+          if (existing) {
+            if (manualStart) await finalizeRun(existing.id, await armDailySchedule(deps.prisma));
+            return runResult(existing);
+          }
+          // Employees and manual daily starts never expand @skill bodies into persisted Task rows.
+          const prompt = manualStart
+            ? "Lượt BẮT ĐẦU THỦ CÔNG: backend đã gửi yêu cầu đặt toàn bộ slot hợp lệ qua bridge, KHÔNG cần AI tạo job. Đọc htg_job_status, manual_plan và các job; điều phối job đã đặt ngay, không chờ 07:00 hay nghiệm thu preview cũ. Không tạo job ngoài batch, không đăng công khai trước giờ. Xử lý từng lỗi độc lập, không báo hoàn thành khi chưa có receipt tải không công khai đủ quota."
+            : employee || hasProtectedRoutineStep(target.routine.prompt)
+              ? target.routine.prompt
+              : expandSkillReferencesInPrompt(
+                  target.routine.prompt,
+                  await agentSkills.listWithContent(actor),
+                );
+          let run: { id: string; thread: { groupId: string | null } };
+          let armedNextRunAt: Date | null = null;
+          try {
+            // Task + run must commit together so a nonce collision cannot leave an orphan queued Task.
+            run = await deps.prisma.$transaction(async (tx) => {
+              if (manualStart) {
+                await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${actor.spaceId}:${input.routineId}:htg-daily-start`}))`;
+              }
+              const found = await findExisting(tx);
+              if (found) return found;
+              if (manualStart) {
+                const live = await readDailyWorkflowStatus(tx, actor, target.routine);
+                if (live.state !== "READY" && live.state !== "RETRY") {
+                  throw new ClientError("CONFLICT", live.reason);
+                }
+                armedNextRunAt = await armDailySchedule(tx);
+              }
+              return createRoutineTestRun(tx, actor, target, prompt, nonce);
+            });
+          } catch (error) {
+            const found = await findExisting();
+            if (found) return runResult(found);
+            throw error;
+          }
+          await finalizeRun(run.id, armedNextRunAt);
+          return runResult(run);
+        };
+        return actor.spaceId !== context.actor.spaceId
+          ? runAsTenant(actor, runAction)
+          : runAction();
       }),
     },
   };

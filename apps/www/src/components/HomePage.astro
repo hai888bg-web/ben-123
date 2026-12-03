@@ -11,7 +11,6 @@ import { ProductDemo } from "./ProductDemo";
 import { demoMessages, getDemoBots } from "../i18n/demo";
 import FeatureIllustration from "./FeatureIllustration.astro";
 import CapabilityIllustration from "./CapabilityIllustration.astro";
-import RepoCard from "./RepoCard.astro";
 import RosterBotAvatar from "./RosterBotAvatar.astro";
 import type { Locale } from "../i18n/locales";
 import chatgptLogo from "./provider-logos/chatgpt.svg?raw";
@@ -54,7 +53,6 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 import { homeStructuredData } from "../structured-data";
 import {
   APP_URL,
-  GITHUB_URL,
   IOS_APP_URL,
   SELF_HOST_GUIDE_PATH,
   SETUP_PROMPT_URL,
@@ -76,7 +74,7 @@ const [starsLabel, recentChanges] = await Promise.all([
   githubStarsLabel(),
   fetchRecentChanges(5),
 ]);
-const setupAgentPrompt = `Set up Rakazo for me. Follow the setup prompt at ${SETUP_PROMPT_URL}`;
+const setupAgentPrompt = `Set up HT-Group for me. Follow the setup prompt at ${SETUP_PROMPT_URL}`;
 const desktopPlatforms = DESKTOP_PLATFORMS;
 const PLATFORM_NAMES = { mac: "macOS", windows: "Windows", linux: "Linux" } as const;
 const PROVIDER_LOGOS: Record<string, string> = {
@@ -348,7 +346,6 @@ const structuredData = homeStructuredData({
             </p>
           </div>
           <div class="selfhost__actions">
-            <Button href={GITHUB_URL} external data-attr="selfhost-github">{copy.hero.viewOnGithub}</Button>
             <Button href="/docs/self-host/" variant="secondary">{copy.openSource.readTheDocs}</Button>
           </div>
         </div>
@@ -425,17 +422,7 @@ const structuredData = homeStructuredData({
           <p class="section-copy">
             {copy.openSource.copy}
           </p>
-          <div class="source-links">
-            <Button href={GITHUB_URL} external data-attr="open-source-github">
-              {copy.openSource.starOnGithub}
-            </Button>
-          </div>
         </div>
-        {
-          recentChanges.length > 0 && (
-            <RepoCard locale={locale} starsLabel={starsLabel} changes={recentChanges} />
-          )
-        }
       </section>
 
       <section id="faq" class="section" aria-labelledby="faq-heading">

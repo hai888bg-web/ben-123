@@ -1,0 +1,21 @@
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: htgroup-video-worker:local
+    restart: unless-stopped
+    init: true
+    environment:
+      HTG_WORKER_SERVER: ${HTG_WORKER_SERVER:-https://nv.vuatudong.com}
+      HTG_LOCAL_AI_HOST: host.docker.internal
+    volumes:
+      - worker_state:/state
+      - ./worker.py:/opt/htg/worker.py:ro
+      - ./runtime/asr-model:/opt/htg/runtime/asr-model:ro
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+volumes:
+  worker_state:

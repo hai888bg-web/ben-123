@@ -140,6 +140,11 @@
       "development": "./src/primitives/async.test-support.ts",
       "default": "./src/primitives/async.test-support.ts"
     },
+    "./node/private-skill-bundle": {
+      "types": "./src/node/private-skill-bundle.ts",
+      "development": "./src/node/private-skill-bundle.ts",
+      "default": "./src/node/private-skill-bundle.ts"
+    },
     "./node/load-root-env": {
       "types": "./src/node/load-root-env.ts",
       "development": "./src/node/load-root-env.ts",

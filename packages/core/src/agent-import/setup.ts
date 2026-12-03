@@ -1,7 +1,7 @@
 import type { AgentImportSetupItem, AgentImportSetupState, MessageBlock } from "@rakazo/contracts";
 
 /**
- * Needs Rakazo cannot check from its own data: what a skill declares, and a program or local
+ * Needs HT-Group cannot check from its own data: what a skill declares, and a program or local
  * paths a stdio server relies on. Such rows are never shown as done.
  */
 export function isImportSetupVerifiable(item: AgentImportSetupItem): boolean {

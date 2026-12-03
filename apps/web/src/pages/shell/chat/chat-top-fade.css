@@ -26,3 +26,128 @@
     backdrop-filter: none;
   }
 }
+
+/* Employee chat: one consistent text column, aligned with the composer.
+ * Measure against the transcript's full outer column, not its scrollbar-reduced content. */
+[data-employee-chat] div:has(> [data-testid="transcript"]) {
+  container-type: inline-size;
+}
+
+[data-employee-chat] [data-testid="transcript"] {
+  padding-inline: 0.75rem;
+}
+
+@media (max-width: 767px) {
+  [data-employee-chat] [data-testid="transcript"] {
+    scrollbar-width: thin;
+  }
+}
+
+@media (min-width: 768px) {
+  [data-employee-chat] [data-testid="transcript"] {
+    padding-inline: max(1.5rem, calc((100% - 60rem) / 2));
+  }
+}
+
+[data-employee-chat]
+  [data-testid="message-bubble-frame"]:has(
+    :is([data-testid="message-user-bubble"], [data-testid="message-bot-bubble"])
+  ) {
+  width: min(60rem, calc(100cqw - 1.5rem));
+  flex: none;
+  max-width: none;
+}
+
+@media (min-width: 768px) {
+  [data-employee-chat]
+    [data-testid="message-bubble-frame"]:has(
+      :is([data-testid="message-user-bubble"], [data-testid="message-bot-bubble"])
+    ) {
+    width: min(60rem, calc(100cqw - 3rem));
+  }
+}
+
+[data-employee-chat]
+  [data-testid="transcript"]
+  div:has(
+    > [data-testid="message-bubble-frame"] [data-testid="message-user-bubble"],
+    > [data-testid="message-bubble-frame"] [data-testid="message-bot-bubble"]
+  ) {
+  justify-content: flex-start;
+}
+
+/* Stretch both the normal block row and the nested narration wrapper. */
+[data-employee-chat]
+  [data-testid="message-bubble-frame"]
+  div:has(> :is([data-testid="message-user-bubble"], [data-testid="message-bot-bubble"])),
+[data-employee-chat]
+  [data-testid="message-bubble-frame"]
+  div:has(> div > :is([data-testid="message-user-bubble"], [data-testid="message-bot-bubble"])) {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  justify-content: flex-start;
+  align-items: stretch;
+}
+
+[data-employee-chat] :is([data-testid="message-user-bubble"], [data-testid="message-bot-bubble"]) {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  font-family: inherit;
+  font-size: var(--text-body-lg, 15px);
+  line-height: var(--text-body-lg--line-height, 22px);
+  font-weight: 400;
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Keep Markdown semantics and exact message text, but render every text style
+ * at the body size and regular weight (including headings and inline code). */
+[data-employee-chat]
+  :is([data-testid="message-user-bubble"], [data-testid="message-bot-bubble"])
+  :where(*) {
+  font-family: inherit !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+  font-weight: 400 !important;
+  font-style: normal !important;
+}
+
+/* Full-width bubbles have no side gutter. Keep the existing action buttons
+ * on the upper edge instead of allowing the scrolling column to clip them. */
+@media (hover: hover) and (pointer: fine) {
+  [data-employee-chat]
+    [data-testid="message-bubble-frame"]:has(
+      :is([data-testid="message-user-bubble"], [data-testid="message-bot-bubble"])
+    )
+    [data-testid="message-hover-rail"] {
+    top: auto;
+    bottom: 100%;
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+    margin: 0;
+    transform: none;
+    background: var(--background);
+    border-radius: 0.5rem;
+  }
+}
+
+/* Employee bot settings: visible gray section headings. */
+body:has([data-employee-chat]) [data-testid="bot-settings"] [data-slot="section-heading"] {
+  min-height: 2.25rem;
+  padding: 0.45rem 0.75rem;
+  border-radius: 0.625rem;
+  background: var(--card);
+}
+
+/* Match the admin card color for the existing computer preview. */
+body:has([data-employee-chat]) [data-testid="bot-settings"] [data-testid="computer-preview"] {
+  background: var(--card);
+}
+
+/* Employee workspace: replace the black page/sidebar background only. */
+:root:not([data-theme="light"]):has([data-rakazo-edition="employee"]) {
+  --background: #232323;
+  --sidebar: #232323;
+}

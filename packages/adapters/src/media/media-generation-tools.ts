@@ -28,7 +28,24 @@ const savedJob = z.object({
   provider: z.string(),
   jobId: z.string().optional(),
   artifactId: z.string().optional(),
+  requestId: z.string().optional(),
 });
+const imageToolArgsSchema = z
+  .object({
+    prompt: z.string().trim().min(1).max(4000),
+    aspect_ratio: z.string().trim().max(32).optional(),
+    aspectRatio: z.string().trim().max(32).optional(),
+    model: z.string().trim().max(200).optional(),
+  })
+  .transform(({ prompt, aspect_ratio, aspectRatio, model }) => {
+    const ratio = (aspect_ratio || aspectRatio)?.trim() || undefined;
+    const chosenModel = model?.trim() || undefined;
+    return {
+      prompt,
+      ...(ratio ? { aspectRatio: ratio } : {}),
+      ...(chosenModel ? { model: chosenModel } : {}),
+    };
+  });
 const savedCharge = z.object({
   charge: z.object({ organizationId: z.string(), micros: z.number().int().positive() }).optional(),
 });
@@ -65,7 +82,7 @@ export async function generateMediaFromTool(options: {
     name: string,
     job: {
       id: string;
-      result: { provider: string; jobId?: string };
+      result: { provider: string; jobId?: string; requestId?: string };
       charge?: StoredMediaCharge;
       spend?: OwnKeyMediaSpend;
     },
@@ -126,7 +143,11 @@ export async function generateMediaFromTool(options: {
         const saved = savedJob.safeParse(prior.result);
         if (saved.success && saved.data.artifactId) {
           if (prior.status === "media_completed")
-            return { status: "completed", artifactId: saved.data.artifactId };
+            return {
+              status: "completed",
+              artifactId: saved.data.artifactId,
+              ...(saved.data.requestId ? { requestId: saved.data.requestId } : {}),
+            };
           reservation = prior;
         } else {
           if (video && saved.success && saved.data.jobId)
@@ -143,14 +164,15 @@ export async function generateMediaFromTool(options: {
       }
       if (!reservation) {
         if (options.recoverOnly) return undefined;
-        const input = mediaPromptSchema.safeParse(args);
+        const input = (video ? mediaPromptSchema : imageToolArgsSchema).safeParse(args);
         if (!input.success) return { error: "A prompt of 1–4000 characters is required." };
         const priced = options.price
           ? await options.price(video ? "video" : "image")
           : { charge: null };
         if ("error" in priced) return { error: priced.error };
+        const maxSlots = options.source.kind === "connection" ? 12 : 2;
         // A unique slot makes the per-run cap durable even across concurrent calls/restarts.
-        for (let slot = 0; slot < 2; slot++) {
+        for (let slot = 0; slot < maxSlots; slot++) {
           try {
             reservation = await prisma.externalEffect.create({
               data: {
@@ -161,7 +183,7 @@ export async function generateMediaFromTool(options: {
                 status: "media_submitting",
                 request: {
                   tool: options.name,
-                  prompt: input.data.prompt,
+                  ...input.data,
                   executionId: options.executionId,
                   ...(priced.charge ? { charge: priced.charge } : {}),
                   mediaSource: options.source,
@@ -178,7 +200,9 @@ export async function generateMediaFromTool(options: {
           }
         }
         if (!reservation)
-          return { error: "Media generation limit reached (two submissions per run)." };
+          return {
+            error: `Media generation limit reached (${maxSlots === 2 ? "two" : String(maxSlots)} submissions per run).`,
+          };
       }
     }
     const saved = savedJob.parse(reservation.result);
@@ -188,7 +212,11 @@ export async function generateMediaFromTool(options: {
       });
       if (!artifact) return { error: "Generated attachment is unavailable." };
       await options.publish(messageBlockForArtifact(artifact), reservation.id, artifact.id);
-      return { status: "completed", artifactId: artifact.id };
+      return {
+        status: "completed",
+        artifactId: artifact.id,
+        ...(saved.requestId ? { requestId: saved.requestId } : {}),
+      };
     }
     // Read before the provider is asked, so a request that cannot be read discards no output.
     const charge = savedMediaCharge(reservation);
@@ -220,7 +248,7 @@ export async function generateMediaFromTool(options: {
           : await provider.generateVideo(mediaPromptSchema.parse(args), context)
         : {
             status: "completed" as const,
-            output: await provider.generateImage(mediaPromptSchema.parse(args), context),
+            output: await provider.generateImage(imageToolArgsSchema.parse(args), context),
           };
     } catch (error) {
       // Release only this check's claim; a finished or failed job stays settled.
@@ -263,11 +291,18 @@ export async function generateMediaFromTool(options: {
     const fetched = {
       provider: provider.id,
       ...("id" in output ? { jobId: output.id } : {}),
+      ...(output.output.requestId ? { requestId: output.output.requestId } : {}),
     };
     let attached: { artifactId: string; block: MessageBlock };
     try {
       validateGeneratedMedia(output.output, video ? "video" : "image");
       context.signal.throwIfAborted();
+      const recordedModel =
+        !video && typeof args.model === "string" && args.model.trim()
+          ? args.model.trim()
+          : options.source.kind === "connection"
+            ? options.source.model
+            : undefined;
       attached = await options.attach(
         output.output,
         `generated-${reservation.id}.${FILE_EXTENSIONS[output.output.mimeType]}`,
@@ -284,12 +319,12 @@ export async function generateMediaFromTool(options: {
                 },
               }
             : {}),
-          ...(options.source.kind === "connection"
+          ...(options.source.kind === "connection" && recordedModel
             ? {
                 spend: {
                   role: video ? "video" : "image",
                   provider: provider.id,
-                  model: options.source.model,
+                  model: recordedModel,
                   costMicros:
                     output.output.costMicros ??
                     (provider.pricesListed?.[video ? "video" : "image"]
@@ -312,7 +347,11 @@ export async function generateMediaFromTool(options: {
       throw error;
     }
     await options.publish(attached.block, reservation.id, attached.artifactId);
-    return { status: "completed", artifactId: attached.artifactId };
+    return {
+      status: "completed",
+      artifactId: attached.artifactId,
+      ...(output.output.requestId ? { requestId: output.output.requestId } : {}),
+    };
   } catch (error) {
     context.signal.throwIfAborted();
     return {

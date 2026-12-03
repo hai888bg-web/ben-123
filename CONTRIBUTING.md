@@ -1,6 +1,6 @@
-# Contributing to Rakazo
+# Contributing to HT-Group
 
-Thanks for helping improve Rakazo. Keep changes focused and testable.
+Thanks for helping improve HT-Group. Keep changes focused and testable.
 
 ## Run locally
 

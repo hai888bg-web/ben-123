@@ -7,6 +7,7 @@ import { displayIdentityEvent, displayIdentityResult } from "@rakazo/core";
 import { identityLabels } from "@rakazo/i18n/identity-display";
 import { clientCorrelationHeaders, responseCorrelation } from "@rakazo/logging/monitoring";
 import { authClient } from "../auth/auth";
+import { getEffectiveServerOrigin, getOrCreateDeviceId } from "../enterprise/server-config";
 import { i18n } from "../locale/i18n";
 import { CLIENT_BUILD } from "../platform/client-build";
 import { reportClientError } from "../platform/monitoring";
@@ -80,14 +81,14 @@ export function onRpcResponse(listener: (response: Response) => void): () => voi
 }
 
 const link = new RPCLink<RpcClientContext>({
-  url: () =>
-    typeof window === "undefined" ? "http://127.0.0.1:5173/rpc" : `${window.location.origin}/rpc`,
+  url: () => `${getEffectiveServerOrigin()}/rpc`,
   fetch: async (input, init, options) => {
     const request = new Request(input, init);
     const spaceId =
       options.context.spaceId === undefined ? selectedSpaceId() : options.context.spaceId;
     const correlation = clientCorrelationHeaders();
     const headers = withSpaceHeaders(request.headers, spaceId);
+    headers.set("x-rakazo-device-id", getOrCreateDeviceId());
     if (CLIENT_BUILD) headers.set(CLIENT_BUILD_HEADER, formatClientBuild("web", CLIENT_BUILD));
     for (const [key, value] of Object.entries(correlation)) headers.set(key, value);
     let response: Response;

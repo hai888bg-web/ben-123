@@ -1,6 +1,6 @@
 # Configuration
 
-Rakazo reads its settings from environment variables, normally kept in the `.env` file next to
+HT-Group reads its settings from environment variables, normally kept in the `.env` file next to
 the Compose file.
 
 ## Where settings live
@@ -75,7 +75,7 @@ retries let long turns survive brief provider failures.
 Model timeouts are configurable in milliseconds. Invalid or out-of-range values retain their
 defaults. Longer timeouts can help when several bots share a local inference server that queues
 requests. For `RAKAZO_LOCAL_MODELS` servers and compatible model connections added in the app,
-these settings are the only limits Rakazo applies, and a stream that is cut off names why in the
+these settings are the only limits HT-Group applies, and a stream that is cut off names why in the
 run's error details, such as `terminated (other side closed)`. Built-in providers still drop a
 response after 5 minutes without data, and a proxy or load balancer in between may cut off a
 silent stream sooner.
@@ -86,14 +86,14 @@ silent stream sooner.
   Other APIs, such as Google, Vertex AI, Bedrock and some routed models, use their own client
   timeouts.
 - `MODEL_STREAM_IDLE_TIMEOUT_MS` (default `180000`, range `0`–`2147483647`) bounds how long
-  a started response may remain silent. Set it to `0` to disable Rakazo's inactivity watchdog.
+  a started response may remain silent. Set it to `0` to disable HT-Group's inactivity watchdog.
   Explicit request cancellation remains available. Disabling this protection can leave stalled
   requests waiting indefinitely if neither the provider nor the caller terminates them.
 - `MODEL_CONNECT_TIMEOUT_MS` (default `30000`, range `1000`–`300000`) bounds connecting to an
   OpenAI-compatible model or speech connection added in the app. `RAKAZO_LOCAL_MODELS` servers
   and built-in providers retain Node's own connection timeout.
 
-### Reaching Rakazo from a second address
+### Reaching HT-Group from a second address
 
 Sign-in and API calls are accepted only from `WEB_ORIGIN`, `API_URL`, `BETTER_AUTH_URL` and the
 mobile app. If you also open the same install from another address, such as a Tailscale name or a
@@ -112,17 +112,17 @@ callbacks.
 
 ## Feature switches
 
-| Variable                  | Default          | Effect                                                                                                                                                  |
-| ------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TICKET_BOARD_ENABLED`    | `false`          | Turns the ticket board on for every account. Otherwise each person turns it on in **Settings → Labs**. Set it on the API and worker.                    |
-| `USER_DEVICES_ENABLED`    | on               | `false` stops signed-in desktop apps from letting bots run commands on the user's own computer. Set it on the API and worker.                           |
-| `PI_SESSION_RECORDING`    | off              | `true` records agent sessions as JSONL under `DATA_DIR/pi-sessions`. The files are not encrypted, so do not use it on a shared or multi-tenant install. |
-| `PRIVACY_POLICY_URL`      | Rakazo's policy  | The privacy policy linked from the AI data-sharing notice. Set it on the API.                                                                           |
-| `AUTH_RATE_LIMIT_ENABLED` | on in production | Rate-limits sign-in and other credential routes. `true` turns it on for an install that runs without `NODE_ENV=production`. Set it on the API.          |
+| Variable                  | Default           | Effect                                                                                                                                                  |
+| ------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TICKET_BOARD_ENABLED`    | `false`           | Turns the ticket board on for every account. Otherwise each person turns it on in **Settings → Labs**. Set it on the API and worker.                    |
+| `USER_DEVICES_ENABLED`    | on                | `false` stops signed-in desktop apps from letting bots run commands on the user's own computer. Set it on the API and worker.                           |
+| `PI_SESSION_RECORDING`    | off               | `true` records agent sessions as JSONL under `DATA_DIR/pi-sessions`. The files are not encrypted, so do not use it on a shared or multi-tenant install. |
+| `PRIVACY_POLICY_URL`      | HT-Group's policy | The privacy policy linked from the AI data-sharing notice. Set it on the API.                                                                           |
+| `AUTH_RATE_LIMIT_ENABLED` | on in production  | Rate-limits sign-in and other credential routes. `true` turns it on for an install that runs without `NODE_ENV=production`. Set it on the API.          |
 
 ## Chat history retention
 
-Rakazo keeps chat history until someone clears the chat or deletes the bot. To delete it
+HT-Group keeps chat history until someone clears the chat or deletes the bot. To delete it
 automatically, set `CHAT_HISTORY_RETENTION_DAYS` on the API and worker to a whole number of days:
 
 ```env
@@ -146,7 +146,7 @@ keep it for their own retention.
 
 ## Database roles
 
-Rakazo uses two Postgres logins:
+HT-Group uses two Postgres logins:
 
 - The owner (`POSTGRES_USER`, or `DATABASE_MIGRATION_URL` outside Compose) runs migrations and
   owns the tables.
@@ -287,7 +287,7 @@ image from `infra/sandboxes/protected-browser/Dockerfile`, then set
 `PROTECTED_BROWSER_SECCOMP_PROFILE` to the absolute host path of the Chromium
 sandbox profile used by the protected browser workflow. The API starts each
 sign-in in a fresh container and encrypts the saved session with the deployment
-encryption key. Removing a saved session in Rakazo removes its local copy.
+encryption key. Removing a saved session in HT-Group removes its local copy.
 
 Each organization can run one sign-in at a time. The local container engine can
 run two protected browsers at once, shared by all API replicas using its socket.

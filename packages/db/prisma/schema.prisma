@@ -147,6 +147,11 @@ model User {
   @@map("user")
   messagingInstallations MessagingInstallation[]
   messagingInstallSessions MessagingInstallSession[]
+  departmentMemberships DepartmentMember[]
+  employeeLicenses EmployeeLicense[]
+  channelAssignments ChannelAssignment[]
+  videoProductionLogs VideoProductionLog[]
+  systemErrorLogs SystemErrorLog[]
 }
 
 /// A row with no answers means the user skipped the survey.
@@ -735,6 +740,11 @@ model Organization {
   @@map("organization")
   agentSkills AgentSkill[]
   capabilityInstalls CapabilityInstall[]
+  departments Department[]
+  employeeLicenses EmployeeLicense[]
+  contentChannels ContentChannel[]
+  videoProductionLogs VideoProductionLog[]
+  systemErrorLogs SystemErrorLog[]
 
 }
 
@@ -981,6 +991,7 @@ model Space {
   events                      Event[]
   tasks                       Task[]
   runs                        Run[]
+  workSessions                WorkSession[]
   routines                    Routine[]
   scratchpadItems             ScratchpadItem[]
   botEmailMessages            BotEmailMessage[]
@@ -1029,6 +1040,8 @@ model Space {
   @@map("spaces")
   messagingInstallations MessagingInstallation[]
   messagingInstallSessions MessagingInstallSession[]
+  department Department?
+  videoProductionLogs VideoProductionLog[]
 }
 
 /// A space's data encryption key, wrapped by a master key. There is no foreign key:
@@ -1348,6 +1361,7 @@ model Bot {
   pages             Page[]
   tasks             Task[]
   runs              Run[]
+  workSessions      WorkSession[]
   steeringMessages  SteeringMessage[]
   mcpServers        BotMcpServer[]
   vaultCredentials  VaultCredentialBot[]
@@ -1370,6 +1384,8 @@ model Bot {
   @@map("bots")
   messagingInstallations MessagingInstallation[]
   messagingInstallSessions MessagingInstallSession[]
+  departmentGrants DepartmentBotGrant[]
+  videoProductionLogs VideoProductionLog[]
 }
 
 model BotSection {
@@ -1465,6 +1481,7 @@ model Thread {
   events                      Event[]
   tasks                       Task[]
   runs                        Run[]
+  workSessions                WorkSession[]
   routines                    Routine[]
 
   @@index([spaceId])
@@ -1578,6 +1595,7 @@ model Task {
   updatedAt DateTime @updatedAt
   runs      Run[]
   callback  TaskCallback?
+  workSessions WorkSession[]
 
   @@index([spaceId, botId])
   @@map("tasks")
@@ -1659,6 +1677,7 @@ model Run {
   nativeCalendarRequests NativeCalendarRequest[]
   steeringMessages     SteeringMessage[]
   externalMessage      ExternalMessage?
+  videoProductionLogs  VideoProductionLog[]
 
   @@unique([spaceId, clientNonce])
   @@index([status, wakeAt])
@@ -1677,6 +1696,40 @@ model Run {
   // Partial index runs_helper_outcome_pending_idx (unreturned background-helper outcomes) is created in SQL.
   @@index([routineId, createdAt])
   @@map("runs")
+}
+
+/// Một phiên làm việc thật của bot: từ lúc mở tới lúc đóng. Phiên mới không mang lịch sử
+/// tin nhắn của phiên cũ, chỉ mang `carryOver` (tóm tắt, tham chiếu bộ nhớ, id việc còn mở).
+/// `checkpoint` là bản lưu cô đặc để phục hồi, `state` chạy open → checkpointing → closed.
+/// Mỗi bot chỉ một phiên mở; ràng buộc đó là unique index từng phần trong SQL.
+model WorkSession {
+  id           String    @id @default(cuid())
+  spaceId      String
+  space        Space     @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  botId        String
+  bot          Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+  /// Thread đang phục vụ phiên: thread chính của bot hoặc thread trợ giúp (helperBotId không unique).
+  threadId     String
+  thread       Thread    @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  taskId       String?
+  task         Task?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  /// "main" (thread chính của bot) hoặc "helper" (thread dùng chung của nhóm).
+  kind         String    @default("main")
+  state        String    @default("open")
+  /// Tỉ lệ ngữ cảnh đã dùng tại lần đo gần nhất, 0..1+.
+  contextRatio Float     @default(0)
+  checkpoint   Json?
+  carryOver    Json?
+  openedAt     DateTime  @default(now())
+  closedAt     DateTime?
+  closedReason String?
+
+  @@index([botId, state])
+  @@index([botId, openedAt])
+  @@index([threadId])
+  @@index([spaceId, botId])
+  @@index([taskId])
+  @@map("work_sessions")
 }
 
 model SteeringMessage {
@@ -2223,7 +2276,7 @@ model Computer {
   homeRevision            String                   @default("empty")
   /// When the sandbox was read for `homeRevision`; null when an older release saved it.
   homeRevisionAt          DateTime?
-  /// When a damaged system last made Rakazo stop and start the computer by itself. Tried once
+  /// When a damaged system last made HT-Group stop and start the computer by itself. Tried once
   /// until a later save shows the computer works again.
   autoRecoveredAt         DateTime?
   /// The machine at `providerRef` came from a start whose restore never finished, so it holds no
@@ -2595,6 +2648,7 @@ model UsageRecord {
   parentRunId        String?
   agentId            String?
   createdAt          DateTime @default(now())
+  videoProductionLogs VideoProductionLog[]
 
   // usage_records_spaceId_userId_createdAt_covering_idx is raw SQL: Prisma cannot express INCLUDE columns.
   @@map("usage_records")
@@ -2646,6 +2700,7 @@ model Secret {
   spaceMemoryConfig SpaceMemoryConfig?
   agentSecret       AgentSecret?
   pageShare         Page?
+  contentChannels   ContentChannel[]
 
   @@index([userId, spaceId])
   @@index([organizationId])
@@ -3547,3 +3602,313 @@ model MeetingCalendarBooking {
   @@index([sessionId])
   @@map("meeting_calendar_bookings")
 }
+
+// =============================================================================
+// ENTERPRISE MULTI-TENANT YOUTUBE / CONTENT WORKSPACE ENUMS & MODELS
+// =============================================================================
+
+enum SystemRole {
+  SUPER_ADMIN
+  DEPT_MANAGER
+  EMPLOYEE
+  REVIEWER
+}
+
+enum DepartmentKind {
+  YOUTUBE
+  FACEBOOK
+  TIKTOK
+  GENERAL
+}
+
+enum LicenseStatus {
+  ACTIVE
+  SUSPENDED
+  EXPIRED
+  REVOKED
+}
+
+enum ChannelPlatform {
+  YOUTUBE
+  FACEBOOK
+  TIKTOK
+}
+
+enum VideoStatus {
+  IN_PROGRESS
+  WAITING_REVIEW
+  COMPLETED
+  PUBLISHED
+  FAILED
+}
+
+enum ErrorSource {
+  EMPLOYEE_CLIENT
+  API_GATEWAY
+  MCP_SERVER
+  BOT_WORKER
+  VIDEO_PIPELINE
+}
+
+enum ErrorSeverity {
+  WARN
+  ERROR
+  CRITICAL
+}
+
+/// Content production department (e.g., YouTube, Facebook, TikTok). Optionally
+/// linked 1:1 to a Space or scoped directly to an Organization.
+model Department {
+  id                  String               @id @default(cuid())
+  organizationId      String
+  organization        Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  spaceId             String?              @unique
+  space               Space?               @relation(fields: [spaceId], references: [id], onDelete: SetNull)
+  name                String
+  kind                DepartmentKind       @default(YOUTUBE)
+  description         String?
+  maxBots             Int                  @default(4)
+  monthlyBudgetMicros BigInt?
+  isActive            Boolean              @default(true)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  members             DepartmentMember[]
+  botGrants           DepartmentBotGrant[]
+  channels            ContentChannel[]
+  videoLogs           VideoProductionLog[]
+
+  @@index([organizationId, kind])
+  @@index([organizationId, isActive])
+  @@map("departments")
+}
+
+/// Department membership and role within a department.
+model DepartmentMember {
+  id               String     @id @default(cuid())
+  departmentId     String
+  department       Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role             SystemRole @default(EMPLOYEE)
+  assignedByUserId String?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  @@unique([departmentId, userId])
+  @@index([userId])
+  @@map("department_members")
+}
+
+/// Topic-specific Bot grant for a department (typically 3-4 bots per department).
+/// System prompts and skills stay protected on the Admin host.
+model DepartmentBotGrant {
+  id               String     @id @default(cuid())
+  departmentId     String
+  department       Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  botId            String
+  bot              Bot        @relation(fields: [botId], references: [id], onDelete: Cascade)
+  topicLabel       String?
+  hideSystemPrompt Boolean    @default(true)
+  allowAutomation  Boolean    @default(true)
+  enabled          Boolean    @default(true)
+  grantedByUserId  String?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  @@unique([departmentId, botId])
+  @@index([botId])
+  @@map("department_bot_grants")
+}
+
+/// One bot's grant to read one skill, including the skill's reference files. Scoped to the
+/// Space and the employee account that owns both; no bot reads a skill it was not granted.
+model BotSkillGrant {
+  id        String   @id @default(cuid())
+  spaceId   String
+  botId     String
+  skillId   String
+  createdAt DateTime @default(now())
+
+  @@unique([botId, skillId])
+  @@index([skillId])
+  @@index([spaceId, botId])
+  @@map("bot_skill_grants")
+}
+
+/// Per-organization employee license, quotas, RBAC role, expiry, and heartbeat state.
+model EmployeeLicense {
+  id                String        @id @default(cuid())
+  organizationId    String
+  organization      Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId            String
+  user              User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  systemRole        SystemRole    @default(EMPLOYEE)
+  status            LicenseStatus @default(ACTIVE)
+  startsAt          DateTime?
+  expiresAt         DateTime?
+  maxDevices        Int           @default(2)
+  dailyTokenLimit   Int?
+  monthlyTokenLimit Int?
+  dailyBudgetMicros BigInt?
+  lastHeartbeatAt   DateTime?
+  lastActiveIp      String?
+  clientVersion     String?
+  note              String?
+  issuedByUserId    String?
+  revokedAt         DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+  @@index([organizationId, status, expiresAt])
+  @@index([lastHeartbeatAt])
+  @@map("employee_licenses")
+}
+
+/// Managed YouTube/Facebook/TikTok channel owned by an organization.
+model ContentChannel {
+  id                 String               @id @default(cuid())
+  organizationId     String
+  organization       Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  departmentId       String?
+  department         Department?          @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  platform           ChannelPlatform      @default(YOUTUBE)
+  name               String
+  externalChannelId  String?
+  handle             String?
+  niche              String               @default("")
+  credentialSecretId String?
+  credentialSecret   Secret?              @relation(fields: [credentialSecretId], references: [id], onDelete: SetNull)
+  isActive           Boolean              @default(true)
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  assignments        ChannelAssignment[]
+  videoLogs          VideoProductionLog[]
+
+  // Partial unique index content_channels_org_platform_external_id_key (WHERE "externalChannelId" IS NOT NULL) is created in SQL.
+  @@index([organizationId, platform])
+  @@index([departmentId])
+  @@index([credentialSecretId])
+  @@map("content_channels")
+}
+
+/// Assignment of an employee to a content channel.
+model ChannelAssignment {
+  id               String         @id @default(cuid())
+  channelId        String
+  channel          ContentChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  canPublish       Boolean        @default(false)
+  assignedByUserId String?
+  createdAt        DateTime       @default(now())
+
+  @@unique([channelId, userId])
+  @@index([userId])
+  @@map("channel_assignments")
+}
+
+/// Video production telemetry and AI token/cost log. Supports idempotent offline sync via clientEventId.
+model VideoProductionLog {
+  id               String          @id @default(cuid())
+  organizationId   String
+  organization     Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  spaceId          String?
+  space            Space?          @relation(fields: [spaceId], references: [id], onDelete: SetNull)
+  departmentId     String?
+  department       Department?     @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  channelId        String?
+  channel          ContentChannel? @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  userId           String
+  user             User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  botId            String?
+  bot              Bot?            @relation(fields: [botId], references: [id], onDelete: SetNull)
+  runId            String?
+  run              Run?            @relation(fields: [runId], references: [id], onDelete: SetNull)
+  usageRecordId    String?
+  usageRecord      UsageRecord?    @relation(fields: [usageRecordId], references: [id], onDelete: SetNull)
+  clientEventId    String?
+  title            String
+  genre            String
+  durationSeconds  Int             @default(0)
+  status           VideoStatus     @default(IN_PROGRESS)
+  tokensUsed       Int             @default(0)
+  estimatedCostUsd Float           @default(0)
+  metadata         Json            @default("{}")
+  startedAt        DateTime?
+  completedAt      DateTime        @default(now())
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@unique([organizationId, userId, clientEventId])
+  @@index([organizationId, completedAt])
+  @@index([organizationId, userId, createdAt])
+  @@index([organizationId, channelId, createdAt])
+  @@index([departmentId, status, createdAt])
+  @@index([runId])
+  @@map("video_production_logs")
+}
+
+/// Centralized error log across Employee Clients, API Gateway, MCP Server, and Workers.
+model SystemErrorLog {
+  id             String        @id @default(cuid())
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String?
+  user           User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  clientEventId  String?
+  source         ErrorSource
+  severity       ErrorSeverity @default(ERROR)
+  code           String?
+  message        String
+  contextJson    Json          @default("{}")
+  resolvedAt     DateTime?
+  occurredAt     DateTime      @default(now())
+  createdAt      DateTime      @default(now())
+
+  // Partial unique indexes for idempotent offline sync are created in SQL.
+  @@index([organizationId, occurredAt])
+  @@index([organizationId, createdAt])
+  @@index([userId, createdAt])
+  @@index([source, severity, resolvedAt])
+  @@map("system_error_logs")
+}
+
+model HtgWorkerPairing {
+  codeHash       String   @id
+  userId         String
+  organizationId String
+  expiresAt      DateTime
+  usedAt         DateTime?
+  @@index([userId])
+  @@map("htg_worker_pairings")
+}
+model HtgWorkerDevice {
+  id             String   @id @default(cuid())
+  userId         String
+  organizationId String
+  name           String
+  platform       String
+  tokenHash      String   @unique
+  createdAt      DateTime @default(now())
+  lastSeenAt     DateTime?
+  revokedAt      DateTime?
+  revision       String   @default("")
+  ready          Boolean  @default(false)
+  voiceReady     Boolean  @default(false)
+  @@index([organizationId, userId, revokedAt])
+  @@map("htg_worker_devices")
+}
+model HtgWorkerLease {
+  taskId     String   @id
+  workerId   String
+  leaseId    String
+  leaseUntil DateTime
+  status     String
+  @@index([workerId, status, leaseUntil])
+  @@map("htg_worker_leases")
+}
+

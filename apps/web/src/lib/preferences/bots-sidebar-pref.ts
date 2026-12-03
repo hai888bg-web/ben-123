@@ -1,3 +1,4 @@
+import { IS_EMPLOYEE_EDITION } from "../enterprise/edition";
 import { readStoredString, writeStoredString } from "./stored-preference";
 
 const STORAGE_PREFIX = "rakazo:bots-sidebar-collapsed:";
@@ -21,14 +22,16 @@ export function writeBotsSidebarCollapsed(
 }
 
 export const BOTS_SIDEBAR_MINI_WIDTH = 72;
-export const BOTS_SIDEBAR_DEFAULT_WIDTH = 316;
+export const BOTS_SIDEBAR_DEFAULT_WIDTH = IS_EMPLOYEE_EDITION ? 280 : 316;
 export const BOTS_SIDEBAR_MIN_WIDTH = 240;
-export const BOTS_SIDEBAR_MAX_WIDTH = 480;
+export const BOTS_SIDEBAR_MAX_WIDTH = IS_EMPLOYEE_EDITION ? 340 : 480;
 export const BOTS_SIDEBAR_SNAP_WIDTH = 160;
 const MIN_CHAT_WIDTH = 320;
 
 export function botsSidebarWidthStorageKey(userId: string | null | undefined): string | null {
-  return userId ? `rakazo:bots-sidebar-width:${userId}` : null;
+  return userId
+    ? `rakazo:bots-sidebar-width:${IS_EMPLOYEE_EDITION ? "employee-balanced:" : ""}${userId}`
+    : null;
 }
 
 export function maximumBotsSidebarWidth(viewportWidth: number): number {

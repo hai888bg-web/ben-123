@@ -2,6 +2,12 @@ import { redactSecrets } from "@rakazo/core";
 import type { FleetCardSummary } from "../../approvals/approval-ask.js";
 import { approvalDetailLength, MAX_APPROVAL_SUMMARY_LENGTH } from "../../approvals/approval-ask.js";
 import {
+  ENTERPRISE_RESTRICTED_BUILTIN_TOOLS,
+  ENTERPRISE_RESTRICTION_REFUSAL,
+  isEnterpriseConductorBot,
+  resolveEnterpriseRunRestriction,
+} from "../../bots/own-bot-settings.js";
+import {
   desktopGuardApplies,
   desktopGuardRefusalMessage,
   protectedComputerLifecycleRefusal,
@@ -74,16 +80,48 @@ export async function scheduleCreateRefusal(
   return error ? { error } : undefined;
 }
 
+async function isEnterpriseRestrictedRun(ctx: RunContext): Promise<boolean> {
+  const restriction = await resolveEnterpriseRunRestriction(ctx.deps?.prisma, {
+    userId: ctx.run?.userId,
+    spaceId: ctx.run?.spaceId,
+    botId: ctx.bot?.id,
+    explicitRestricted: (ctx.bot as { enterpriseRestricted?: boolean } | undefined)
+      ?.enterpriseRestricted,
+  });
+  return restriction.restricted;
+}
+
+const RESTRICTED_TOOL_SET = new Set<string>(ENTERPRISE_RESTRICTED_BUILTIN_TOOLS);
+
 /** The task catalog, scratchpad, ticket board, schedules and skills. */
 export const taskTools: ToolHandlers = {
   async task_catalog(ctx) {
     const { deps, run, bot, thread } = ctx;
-    return taskCatalogFromTool(deps, {
+    const restricted = await isEnterpriseRestrictedRun(ctx);
+    const catalog = await taskCatalogFromTool(deps, {
       spaceId: run.spaceId,
       botId: bot.id,
       userId: run.userId,
       ...(thread.groupId ? { groupThreadId: thread.id } : {}),
+      tools: restricted
+        ? ctx.tools.offered.filter(
+            (tool) =>
+              !RESTRICTED_TOOL_SET.has(tool.name) ||
+              (tool.name === "list_fleet" &&
+                isEnterpriseConductorBot({
+                  botId: bot.id,
+                  userId: run.userId,
+                  botOwnerId: bot.userId,
+                })),
+          )
+        : ctx.tools.offered,
     });
+    if (!restricted) return catalog;
+    return {
+      ...catalog,
+      taughtSkills: [],
+      skills: [],
+    };
   },
   async scratchpad_list(ctx, call) {
     const { deps, run, bot } = ctx;
@@ -258,20 +296,29 @@ export const taskTools: ToolHandlers = {
   async skill_read(ctx, call) {
     const { deps, run } = ctx;
     const { args } = call;
+    const input = {
+      name: args.name ? String(args.name) : undefined,
+      skillId: args.skillId ? String(args.skillId) : undefined,
+      file: args.file ? String(args.file) : undefined,
+    };
+    // Employee Skills are already attached by the server to the bot's private prompt.
+    // Never expose Skill source or reference files through a tool call, even for a granted bot.
+    if (await isEnterpriseRestrictedRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     return skillReadFromTool(
       deps.prisma,
       {
         spaceId: run.spaceId,
         userId: run.userId,
       },
-      {
-        name: args.name ? String(args.name) : undefined,
-        skillId: args.skillId ? String(args.skillId) : undefined,
-        file: args.file ? String(args.file) : undefined,
-      },
+      input,
     );
   },
   async skill_create(ctx, call) {
+    if (await isEnterpriseRestrictedRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps, run } = ctx;
     const { args } = call;
     return call.finish(
@@ -291,6 +338,9 @@ export const taskTools: ToolHandlers = {
     );
   },
   async skill_update(ctx, call) {
+    if (await isEnterpriseRestrictedRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps, run } = ctx;
     const { args } = call;
     return call.finish(
@@ -313,6 +363,9 @@ export const taskTools: ToolHandlers = {
     );
   },
   async skill_delete(ctx, call) {
+    if (await isEnterpriseRestrictedRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps, run } = ctx;
     const { args } = call;
     return call.finish(

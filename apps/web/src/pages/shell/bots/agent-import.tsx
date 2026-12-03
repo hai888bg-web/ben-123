@@ -25,7 +25,7 @@ import { BotExportPicker } from "./bot-export-picker";
 import { useAgentImportSource } from "./use-agent-import-source";
 
 /**
- * What the import comes from: a named assistant, a bot's Export from another Rakazo server or
+ * What the import comes from: a named assistant, a bot's Export from another HT-Group server or
  * account, or any other assistant that can answer a prompt.
  */
 type Origin = AgentImportAssistant["id"] | "rakazo" | "another";
@@ -269,7 +269,7 @@ export function AgentImportForm({
   const [reply, setReply] = useState("");
   const [grokReply, setGrokReply] = useState("");
   const [creating, setCreatingState] = useState(false);
-  // The Rakazo export row a review was opened from.
+  // The HT-Group export row a review was opened from.
   const [reviewed, setReviewed] = useState<string | null>(null);
   function setCreating(next: boolean) {
     setCreatingState(next);
@@ -346,7 +346,7 @@ export function AgentImportForm({
             />
           ))}
           <OriginCard
-            name={t`Rakazo`}
+            name={t`HT-Group`}
             color={ORIGIN_COLORS[AGENT_IMPORT_ASSISTANTS.length]!}
             onClick={() => setOrigin("rakazo")}
           />
@@ -517,7 +517,7 @@ export function AgentImportForm({
           {origin === "another" ? (
             <Trans>Another assistant</Trans>
           ) : origin === "rakazo" ? (
-            <Trans>Rakazo</Trans>
+            <Trans>HT-Group</Trans>
           ) : (
             (assistantName ?? <Trans>Import an agent</Trans>)
           )}

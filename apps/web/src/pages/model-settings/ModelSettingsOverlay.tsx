@@ -121,10 +121,11 @@ export function ModelSettingsOverlay({
             id: OPENAI_COMPATIBLE_PROVIDER_ID,
             name: preset.name,
             baseUrl: preset.baseUrl,
+            presetId: preset.id,
           }))
         : []),
     ],
-    (entry) => entry.id,
+    (entry) => entry.presetId ?? entry.id,
     (entry) => entry.name,
   );
   const providers = allProviders.filter((entry) =>
@@ -133,7 +134,7 @@ export function ModelSettingsOverlay({
           credentialByProvider.get(OPENAI_COMPATIBLE_PROVIDER_ID)?.baseUrl ?? "",
           entry.baseUrl,
         )
-      : !credentialByProvider.has(entry.id),
+      : Boolean(entry.presetId) || !credentialByProvider.has(entry.id),
   );
   const connectionName = (entry: ModelCredential) => {
     const group = groups.find((item) => item.id === entry.provider);

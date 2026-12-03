@@ -113,4 +113,20 @@ describe("run media sources", () => {
     expect((await mediaVideoProviderForSource(live, "owner", source))?.id).toBe("openai");
     expect(await mediaVideoProviderForSource(deps(null), "owner", source)).toBeUndefined();
   });
+
+  it("supports openai-compatible gateway connections using the account's own credential", async () => {
+    const compatible = deps({ id: "gateway", provider: "openai-compatible" });
+    compatible.secretStore.load = async () =>
+      serializeModelSecret({
+        kind: "openai_compatible",
+        baseUrl: "https://gateway.example.test/v1",
+        apiKey: "sk-test-fake-key",
+        enabledModelIds: ["chat-fast", "custom-image-pro"],
+      });
+    const sources = await resolveRunMediaSources(compatible, scope);
+    expect(await settle(sources.image)).toEqual({
+      record: { kind: "connection", connectionId: "gateway", model: "custom-image-pro" },
+      provider: "openai-compatible",
+    });
+  });
 });

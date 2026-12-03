@@ -3,9 +3,10 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { UserDeviceSummary } from "@rakazo/contracts";
 import { PAIRED_DEVICE_KIND, USER_DEVICE_CONNECT_PATH } from "@rakazo/contracts";
+import { deadlineSignal } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { runAsSystem } from "@rakazo/db";
-import { getLogger } from "@rakazo/logging";
+import { bestEffort, getLogger } from "@rakazo/logging";
 import { WebSocketServer } from "ws";
 import { revokeSignedOut } from "../../devices/registry/paired-device-session-revocation.js";
 import {
@@ -21,16 +22,40 @@ import {
   DISCONNECTED_MESSAGE,
   forwardedDesktopStream,
   MAX_MESSAGE_BYTES,
+  USER_DEVICE_DISCONNECT_PATH,
   UserDeviceOfflineError,
 } from "../../devices/transport/desktop-forwarding.js";
-import type { HostComputerFrame, HostComputerRequest } from "./host-computer-protocol.js";
+import type {
+  HostComputerFrame,
+  HostComputerRequest,
+  LocalAiGatewayPayload,
+  LocalAiGatewayStreamEvent,
+} from "./host-computer-protocol.js";
 import { HOST_COMPUTER_MAX_BYTES, hostComputerDeadlineMs } from "./host-computer-protocol.js";
+import type { AuthenticatedHtgWorker } from "./local-ai-device-gateway.js";
+import {
+  attachHtgWorkerSocket,
+  disconnectHtgWorkerAcrossProcesses,
+  findActiveHtgWorkerRoute,
+  forgetHtgWorkerSocket,
+  forgetHtgWorkerSockets,
+  HTG_WORKER_ROUTE_PREFIX,
+  hasActiveHtgWorkerAccess,
+  listUserHtgWorkerIds,
+  lookupHtgWorkerByTokenHash,
+  refreshHtgWorkerSockets,
+} from "./local-ai-device-gateway.js";
 import type {
   UserDevice,
+  UserDeviceDisconnectMode,
   UserDeviceGateway,
   UserDeviceRevokeReason,
 } from "./user-device-protocol.js";
-import { USER_DEVICE_REVOKED_HEADER, userDeviceClientMessage } from "./user-device-protocol.js";
+import {
+  USER_DEVICE_REVOKED_HEADER,
+  USER_DEVICE_SUSPENDED_HEADER,
+  userDeviceClientMessage,
+} from "./user-device-protocol.js";
 
 export type { UserDeviceRoute } from "../../devices/transport/desktop-forwarding.js";
 export {
@@ -44,8 +69,10 @@ export {
   userDeviceInternalAddress,
   validUserDeviceForwardSecret,
 } from "../../devices/transport/desktop-forwarding.js";
+export type { AuthenticatedHtgWorker };
+export { HTG_WORKER_ROUTE_PREFIX, hasActiveHtgWorkerAccess };
 
-const REVOKED_MESSAGE = "This computer was disconnected from Rakazo.";
+const REVOKED_MESSAGE = "This computer was disconnected from HT-Group.";
 export const USER_DEVICE_LIMIT = 10;
 const PING_INTERVAL_MS = 25_000;
 /** A connection row older than this has lost its holding process. */
@@ -76,12 +103,15 @@ export interface UserDeviceSocket {
   on(event: "error", listener: (error: Error) => void): unknown;
 }
 
-interface AuthenticatedDevice {
+export interface AuthenticatedUserDevice {
+  kind?: "user-device";
   id: string;
   userId: string;
   name: string;
   platform: string;
 }
+
+export type AuthenticatedDevice = AuthenticatedUserDevice | AuthenticatedHtgWorker;
 
 interface LiveDevice {
   device: AuthenticatedDevice;
@@ -112,6 +142,7 @@ export class UserDeviceHub {
       prisma: PrismaClient;
       address: string;
       pingIntervalMs?: number;
+      adminEmails?: readonly string[];
     },
   ) {
     this.address = deps.address;
@@ -119,14 +150,18 @@ export class UserDeviceHub {
     this.timer.unref();
   }
 
-  async authenticate(header: string | null | undefined): Promise<AuthenticatedDevice | null> {
-    return (await this.lookup(header)).device ?? null;
+  async authenticate(header: string | null | undefined): Promise<AuthenticatedUserDevice | null> {
+    const { device } = await this.lookup(header);
+    return device && device.kind !== "htg-worker" ? device : null;
   }
 
   /** The device a token belongs to, or why it was turned away. */
-  private async lookup(
-    header: string | null | undefined,
-  ): Promise<{ device?: AuthenticatedDevice; reason?: UserDeviceRevokeReason }> {
+  private async lookup(header: string | null | undefined): Promise<{
+    device?: AuthenticatedDevice;
+    status?: 401 | 403;
+    reason?: UserDeviceRevokeReason;
+    suspended?: boolean;
+  }> {
     const token = userDeviceBearer(header);
     if (!token) return {};
     const hash = hashUserDeviceToken(token);
@@ -146,18 +181,20 @@ export class UserDeviceHub {
       }),
     );
     // The lookup is by hash; compare again in constant time so a lookup quirk never authorizes.
-    if (!device || !timingSafeEqual(Buffer.from(device.tokenHash), Buffer.from(hash))) return {};
-    if (device.revokedAt) return { reason: revokeReason(device.revokedBy) };
-    if ((await revokeSignedOut(this.deps.prisma, [device])).length)
-      return { reason: "session-ended" };
-    return {
-      device: {
-        id: device.id,
-        userId: device.userId,
-        name: device.name,
-        platform: device.platform,
-      },
-    };
+    if (device && timingSafeEqual(Buffer.from(device.tokenHash), Buffer.from(hash))) {
+      if (device.revokedAt) return { status: 401, reason: revokeReason(device.revokedBy) };
+      if ((await revokeSignedOut(this.deps.prisma, [device])).length)
+        return { status: 401, reason: "session-ended" };
+      return {
+        device: {
+          id: device.id,
+          userId: device.userId,
+          name: device.name,
+          platform: device.platform,
+        },
+      };
+    }
+    return lookupHtgWorkerByTokenHash(this.deps.prisma, hash, this.deps.adminEmails);
   }
 
   /** Node `upgrade` listener for the device socket path; every other upgrade is refused. */
@@ -167,17 +204,28 @@ export class UserDeviceHub {
     const onError = (error: Error) =>
       getLogger().warn("user device upgrade socket error", { error });
     socket.on("error", onError);
-    const reject = (status: number, text: string, reason?: UserDeviceRevokeReason) => {
-      const why = reason ? `${USER_DEVICE_REVOKED_HEADER}: ${reason}\r\n` : "";
+    const reject = (
+      status: number,
+      text: string,
+      opts?: { reason?: UserDeviceRevokeReason; suspended?: boolean },
+    ) => {
+      const extra = opts?.suspended
+        ? `${USER_DEVICE_SUSPENDED_HEADER}: license-inactive\r\n`
+        : opts?.reason
+          ? `${USER_DEVICE_REVOKED_HEADER}: ${opts.reason}\r\n`
+          : "";
       socket.end(
-        `HTTP/1.1 ${status} ${text}\r\n${why}Connection: close\r\nContent-Length: 0\r\n\r\n`,
+        `HTTP/1.1 ${status} ${text}\r\n${extra}Connection: close\r\nContent-Length: 0\r\n\r\n`,
       );
     };
     const path = new URL(request.url ?? "/", "http://device").pathname;
     if (path !== USER_DEVICE_CONNECT_PATH || this.closed) return reject(404, "Not Found");
     void this.lookup(request.headers.authorization)
-      .then(({ device, reason }) => {
-        if (!device) return reject(401, "Unauthorized", reason);
+      .then(({ device, status, reason, suspended }) => {
+        if (!device) {
+          if (status === 403) return reject(403, "Forbidden", { suspended });
+          return reject(401, "Unauthorized", { reason });
+        }
         socket.off("error", onError);
         this.wss.handleUpgrade(request, socket, head, (ws) => {
           void this.attach(device, ws).catch((error) => {
@@ -212,6 +260,19 @@ export class UserDeviceHub {
       if (this.live.get(device.id) !== entry) return;
       this.drop(entry, DISCONNECTED_MESSAGE);
     });
+    if (device.kind === "htg-worker") {
+      const state = await attachHtgWorkerSocket(
+        this.deps.prisma,
+        device,
+        connectionId,
+        this.address,
+        STALE_AFTER_MS,
+        this.deps.adminEmails,
+      );
+      if (state === "revoked") this.disconnect(device.id);
+      else if (state === "suspended") this.suspend(device.id);
+      return connectionId;
+    }
     const now = new Date();
     await recordPairedDesktopConnection(this.deps.prisma, {
       deviceId: device.id,
@@ -242,6 +303,9 @@ export class UserDeviceHub {
   ): AsyncIterable<unknown> {
     const entry = this.live.get(route.deviceId);
     if (!entry || !this.holds(route)) throw new UserDeviceOfflineError();
+    if (entry.device.kind === "htg-worker" && request.method !== "localAiGateway") {
+      throw new Error("Worker device only accepts localAiGateway requests.");
+    }
     signal.throwIfAborted();
     const id = randomUUID();
     const queue = new FrameQueue();
@@ -288,6 +352,13 @@ export class UserDeviceHub {
     this.drop(entry, REVOKED_MESSAGE, [4001, "Revoked"]);
   }
 
+  /** Closes an HTG worker socket with 4003 without revoking its pairing token. */
+  suspend(deviceId: string): void {
+    const entry = this.live.get(deviceId);
+    if (!entry) return;
+    this.drop(entry, REVOKED_MESSAGE, [4003, "License inactive"]);
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.timer);
@@ -295,11 +366,19 @@ export class UserDeviceHub {
     for (const entry of entries)
       this.drop(entry, DISCONNECTED_MESSAGE, [1001, "Server restarting"]);
     this.wss.close();
-    if (entries.length)
-      await forgetPairedDesktopConnections(
-        this.deps.prisma,
-        entries.map((entry) => entry.connectionId),
-      ).catch(() => undefined);
+    const userConnIds = entries
+      .filter((entry) => entry.device.kind !== "htg-worker")
+      .map((entry) => entry.connectionId);
+    const workerConnIds = entries
+      .filter((entry) => entry.device.kind === "htg-worker")
+      .map((entry) => entry.connectionId);
+    if (userConnIds.length) {
+      await bestEffort(
+        "forget user device connections",
+        forgetPairedDesktopConnections(this.deps.prisma, userConnIds),
+      );
+    }
+    await forgetHtgWorkerSockets(this.deps.prisma, workerConnIds);
   }
 
   private receive(entry: LiveDevice, data: unknown) {
@@ -326,6 +405,10 @@ export class UserDeviceHub {
     } catch {
       entry.socket.terminate();
     }
+    if (entry.device.kind === "htg-worker") {
+      forgetHtgWorkerSocket(this.deps.prisma, entry.device.workerId, entry.connectionId);
+      return;
+    }
     void forgetPairedDesktopConnection(this.deps.prisma, entry.connectionId).catch((error) =>
       getLogger().warn("user device connection cleanup failed", { error }),
     );
@@ -347,23 +430,51 @@ export class UserDeviceHub {
     }
     const live = [...this.live.values()];
     if (!live.length) return;
-    try {
-      const now = new Date();
-      const devices = await refreshPairedDesktopConnections(
-        this.deps.prisma,
-        live.map((entry) => ({ deviceId: entry.device.id, connectionId: entry.connectionId })),
-        now,
-      );
-      // A revoke whose direct disconnect did not reach this process still closes here.
-      for (const device of devices.filter((device) => device.revokedAt))
-        this.disconnect(device.id, revokeReason(device.revokedBy));
-      const signedOut = await revokeSignedOut(
-        this.deps.prisma,
-        devices.filter((device) => !device.revokedAt),
-      );
-      for (const id of signedOut) this.disconnect(id, "session-ended");
-    } catch (error) {
-      getLogger().warn("user device heartbeat failed", { error });
+    const now = new Date();
+    const userEntries = live.filter((entry) => entry.device.kind !== "htg-worker");
+    const workerEntries = live.filter(
+      (entry): entry is LiveDevice & { device: AuthenticatedHtgWorker } =>
+        entry.device.kind === "htg-worker",
+    );
+    if (userEntries.length) {
+      try {
+        const devices = await refreshPairedDesktopConnections(
+          this.deps.prisma,
+          userEntries.map((entry) => ({
+            deviceId: entry.device.id,
+            connectionId: entry.connectionId,
+          })),
+          now,
+        );
+        // A revoke whose direct disconnect did not reach this process still closes here.
+        for (const device of devices.filter((device) => device.revokedAt))
+          this.disconnect(device.id, revokeReason(device.revokedBy));
+        const signedOut = await revokeSignedOut(
+          this.deps.prisma,
+          devices.filter((device) => !device.revokedAt),
+        );
+        for (const id of signedOut) this.disconnect(id, "session-ended");
+      } catch (error) {
+        getLogger().warn("user device heartbeat failed", { error });
+      }
+    }
+    if (workerEntries.length) {
+      try {
+        const { revoked, suspended } = await refreshHtgWorkerSockets(
+          this.deps.prisma,
+          workerEntries.map((entry) => ({
+            connectionId: entry.connectionId,
+            workerId: entry.device.workerId,
+            routeId: entry.device.id,
+          })),
+          STALE_AFTER_MS,
+          this.deps.adminEmails,
+        );
+        for (const id of revoked) this.disconnect(id);
+        for (const id of suspended) this.suspend(id);
+      } catch (error) {
+        getLogger().warn("HTG worker heartbeat failed", { error });
+      }
     }
   }
 }
@@ -374,6 +485,7 @@ export class UserDeviceHub {
  */
 export class UserDevices implements UserDeviceGateway {
   private readonly forwarder: DesktopDeviceForwarder;
+  private readonly fetch: typeof fetch;
 
   constructor(
     private readonly deps: {
@@ -383,12 +495,15 @@ export class UserDevices implements UserDeviceGateway {
       /** Present in API processes, which hold device sockets. */
       hub?: UserDeviceHub;
       fetch?: typeof fetch;
+      adminEmails?: readonly string[];
     },
   ) {
+    this.fetch = deps.fetch ?? fetch;
     this.forwarder = new DesktopDeviceForwarder(deps.forwardSecret, deps.fetch);
   }
 
   async connected(userId: string, deviceId?: string): Promise<UserDevice | null> {
+    if (deviceId?.startsWith(HTG_WORKER_ROUTE_PREFIX)) return null;
     const route = await this.route(userId, deviceId);
     return route && { deviceId: route.deviceId, name: route.name, platform: route.platform };
   }
@@ -449,20 +564,43 @@ export class UserDevices implements UserDeviceGateway {
     signal: AbortSignal,
     deviceId?: string,
   ): AsyncIterable<T> {
+    if (deviceId?.startsWith(HTG_WORKER_ROUTE_PREFIX)) throw new UserDeviceOfflineError();
     const body = JSON.stringify(request);
     if (Buffer.byteLength(body) > HOST_COMPUTER_MAX_BYTES)
       throw new Error("Request to your computer is too large");
     const route = await this.route(userId, deviceId);
     if (!route) throw new UserDeviceOfflineError();
-    const deadline = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(hostComputerDeadlineMs(request)),
-    ]);
+    const deadline = deadlineSignal(hostComputerDeadlineMs(request), signal);
     const target = { deviceId: route.deviceId, userId, connectionId: route.connectionId };
     const frames = this.deps.hub?.holds(target)
       ? this.deps.hub.frames(target, request, deadline)
       : this.forwarder.frames(route.address, target, request, deadline);
     yield* framesToValues<T>(frames, deadline);
+  }
+
+  async *requestLocalAi(
+    userId: string,
+    gateway: LocalAiGatewayPayload,
+    signal: AbortSignal,
+  ): AsyncIterable<LocalAiGatewayStreamEvent> {
+    const request: HostComputerRequest = {
+      method: "localAiGateway",
+      botId: "local-ai-gateway",
+      gateway,
+    };
+    const body = JSON.stringify(request);
+    if (Buffer.byteLength(body) > HOST_COMPUTER_MAX_BYTES)
+      throw new Error("Request to your local AI gateway is too large");
+    const route =
+      (await findActiveHtgWorkerRoute(this.deps.prisma, userId, this.deps.adminEmails)) ??
+      (await this.route(userId));
+    if (!route) throw new UserDeviceOfflineError("Local AI worker is offline.");
+    const deadline = deadlineSignal(hostComputerDeadlineMs(request), signal);
+    const target = { deviceId: route.deviceId, userId, connectionId: route.connectionId };
+    const frames = this.deps.hub?.holds(target)
+      ? this.deps.hub.frames(target, request, deadline)
+      : this.forwarder.frames(route.address, target, request, deadline);
+    yield* framesToValues<LocalAiGatewayStreamEvent>(frames, deadline);
   }
 
   /** Closes the device's socket wherever it is held. Best effort; heartbeats close it otherwise. */
@@ -473,6 +611,35 @@ export class UserDevices implements UserDeviceGateway {
     );
     if (!connection || connection.address === this.deps.hub?.address) return;
     await this.forwarder.disconnect(connection.address, deviceId, reason);
+  }
+
+  async disconnectHtgWorker(
+    workerId: string,
+    mode: UserDeviceDisconnectMode = "revoked",
+  ): Promise<void> {
+    await disconnectHtgWorkerAcrossProcesses(
+      {
+        prisma: this.deps.prisma,
+        forwardSecret: this.deps.forwardSecret,
+        hubAddress: this.deps.hub?.address,
+        fetchImpl: this.fetch,
+        disconnectPath: USER_DEVICE_DISCONNECT_PATH,
+      },
+      workerId,
+      mode,
+      (routeId) => {
+        if (mode === "suspended") this.deps.hub?.suspend(routeId);
+        else this.deps.hub?.disconnect(routeId);
+      },
+    );
+  }
+
+  async disconnectUserHtgWorkers(
+    userId: string,
+    mode: UserDeviceDisconnectMode = "suspended",
+  ): Promise<void> {
+    const ids = await listUserHtgWorkerIds(this.deps.prisma, userId);
+    await Promise.all(ids.map((id) => this.disconnectHtgWorker(id, mode)));
   }
 
   private async route(userId: string, deviceId?: string) {

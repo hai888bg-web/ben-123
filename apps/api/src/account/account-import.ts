@@ -50,6 +50,7 @@ import type { Hono } from "hono";
 import { cancelBody } from "../http/http-body.js";
 import type { SpaceDeletionDeps } from "../spaces/space-deletion.js";
 import { deleteSpaceWithContent } from "../spaces/space-deletion.js";
+import { checkEnterpriseExportImportAccess } from "./account-export.js";
 import { isAccountHomePath } from "./account-home-path.js";
 import { inflateEntry, parseZipArchive, readExact, ZipFormatError } from "./account-zip-reader.js";
 
@@ -83,7 +84,7 @@ export class AccountImportError extends Error {
   }
 }
 
-const unreadable = () => new AccountImportError("The file is not a readable Rakazo export.");
+const unreadable = () => new AccountImportError("The file is not a readable HT-Group export.");
 const invalidEntry = () => new AccountImportError("The export contains an unexpected file.");
 const outOfOrder = () => new AccountImportError("The export's files are out of order.");
 const missingRecord = () => new AccountImportError("The export refers to a missing record.");
@@ -1105,7 +1106,7 @@ function parseManifest(bytes: Uint8Array): AccountExportManifest {
   const manifest = AccountExportManifestSchema.safeParse(parsed);
   if (manifest.success) return manifest.data;
   if (version !== ACCOUNT_EXPORT_VERSION)
-    throw new AccountImportError("This export is from a newer version of Rakazo.");
+    throw new AccountImportError("This export is from a newer version of HT-Group.");
   throw unreadable();
 }
 
@@ -1171,6 +1172,11 @@ export function mountAccountImportRoute(
     if (!actor) {
       cancelBody(request.body);
       return c.json({ error: "Unauthorized" }, 401);
+    }
+    const denial = await checkEnterpriseExportImportAccess(deps.prisma, actor.userId);
+    if (denial) {
+      cancelBody(request.body);
+      return c.json({ error: denial.message, code: denial.code }, denial.status);
     }
     // A non-simple content type keeps cross-site form posts from reaching the importer.
     const contentType = request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();

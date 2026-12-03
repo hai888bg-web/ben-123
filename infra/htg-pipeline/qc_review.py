@@ -994,7 +994,8 @@ def main() -> None:
                     profile_root = (w.ROOT.parent / "voicebox-data").resolve()
                     sample_path = (profile_root / "profiles" / profile["id"] / (approved_rows[0]["id"] + ".wav")).resolve(strict=True)
                     reference = (approved_dir / "HTG-01-reference.wav").resolve(strict=True)
-                    if (profile_root in sample_path.parents and original_path.resolve(strict=True) == sample_path
+                    original_matches = (original_path.exists() and original_path.resolve() == sample_path) or original_path.parts[-3:] == sample_path.parts[-3:]
+                    if (profile_root in sample_path.parents and original_matches
                             and pathlib.Path(live_rows[0]["audio_path"]).parts[-3:] == sample_path.parts[-3:]):
                         def pcm_hash(path):
                             return subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(path),

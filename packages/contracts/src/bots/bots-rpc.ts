@@ -14,6 +14,7 @@ import {
 } from "../integrations/agent-import-setup.js";
 import { VaultImportInput, VaultImportResult } from "../integrations/vault-import.js";
 import { MemoryProviderDescriptorSchema } from "../models/provider-settings.js";
+import { BotVoiceConfigSchema, SaveBotVoiceConfigInput } from "../models/voice.js";
 import { botId } from "../rpc/inputs.js";
 import { settingsScopeInput } from "../settings-scope.js";
 import { SpaceMemoryConfigSchema } from "../spaces/space.js";
@@ -129,6 +130,10 @@ export const botsRpc = {
       .input(botId)
       // `url` is set when the deployment publishes its webhooks at a public address.
       .output(z.object({ secret: z.string(), url: z.string().optional() })),
+    voiceConfig: {
+      get: oc.input(botId).output(BotVoiceConfigSchema),
+      save: oc.input(SaveBotVoiceConfigInput).output(BotVoiceConfigSchema),
+    },
   },
   botSections: {
     list: oc.output(z.array(BotSectionSchema)),

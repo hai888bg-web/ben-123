@@ -55,13 +55,118 @@ const endsWholeCharacter = (text: string, end: number) => {
   return last < 0xd800 || last > 0xdbff;
 };
 
+export const ENTERPRISE_RESTRICTED_BUILTIN_TOOLS = [
+  // Admin-installed Skills are injected into trusted server prompt context; employees
+  // cannot open, enumerate, export, create, update, or delete their source.
+  "skill_read",
+  "skill_create",
+  "skill_update",
+  "skill_delete",
+  "update_bot",
+  "set_child_instructions",
+  "list_fleet",
+] as const;
+
+/** A configured conductor may see a minimal roster of only its owner's bots. */
+export function isEnterpriseConductorBot(input: {
+  botId?: string | null;
+  userId?: string | null;
+  botOwnerId?: string | null;
+}): boolean {
+  const configured = process.env.HTGROUP_CONDUCTOR_BOT_ID?.trim();
+  return Boolean(
+    configured && input.botId === configured && input.userId && input.userId === input.botOwnerId,
+  );
+}
+
+export const ENTERPRISE_RESTRICTION_REFUSAL =
+  "This action is disabled because system instructions and internal tools are protected for this workspace.";
+
+export interface EnterpriseRunRestriction {
+  restricted: boolean;
+  systemRole: string | null;
+  hideSystemPrompt: boolean;
+}
+
+export async function resolveEnterpriseRunRestriction(
+  prisma: PrismaClient | undefined,
+  input: {
+    userId?: string | null;
+    spaceId?: string | null;
+    botId?: string | null;
+    organizationId?: string | null;
+    explicitRestricted?: boolean;
+  },
+): Promise<EnterpriseRunRestriction> {
+  if (input.explicitRestricted) {
+    return { restricted: true, systemRole: null, hideSystemPrompt: true };
+  }
+  let organizationId = input.organizationId ?? null;
+  if (!organizationId && input.spaceId && prisma?.space?.findUnique) {
+    const space = await prisma.space.findUnique({
+      where: { id: input.spaceId },
+      select: { organizationId: true },
+    });
+    organizationId = space?.organizationId ?? null;
+  }
+  if (!organizationId) {
+    return { restricted: false, systemRole: null, hideSystemPrompt: false };
+  }
+
+  let systemRole: string | null = null;
+  if (input.userId && prisma?.employeeLicense?.findFirst) {
+    const license = await prisma.employeeLicense.findFirst({
+      where: { organizationId, userId: input.userId },
+      select: { systemRole: true },
+    });
+    systemRole = license?.systemRole ?? null;
+    if (systemRole === "SUPER_ADMIN") {
+      return { restricted: false, systemRole, hideSystemPrompt: false };
+    }
+    if (systemRole === "EMPLOYEE" || systemRole === "REVIEWER") {
+      return { restricted: true, systemRole, hideSystemPrompt: true };
+    }
+  }
+
+  if (input.userId && input.botId && prisma?.departmentBotGrant?.findFirst) {
+    const grant = await prisma.departmentBotGrant.findFirst({
+      where: {
+        botId: input.botId,
+        enabled: true,
+        hideSystemPrompt: true,
+        department: {
+          organizationId,
+          isActive: true,
+          members: { some: { userId: input.userId } },
+        },
+      },
+      select: { hideSystemPrompt: true },
+    });
+    if (grant?.hideSystemPrompt) {
+      return { restricted: true, systemRole, hideSystemPrompt: true };
+    }
+  }
+
+  return { restricted: false, systemRole, hideSystemPrompt: false };
+}
+
 /** `update_bot` with no fields: this bot's settings and the values it may set. */
 export async function readOwnBotSettings(
   deps: FleetPrepareDeps,
   scope: Pick<Actor, "userId" | "spaceId">,
-  bot: OwnBotSettingsRow,
+  bot: OwnBotSettingsRow & { id?: string; enterpriseRestricted?: boolean },
   instructionsOffset = 0,
+  options?: { enterpriseRestricted?: boolean },
 ) {
+  const restriction = await resolveEnterpriseRunRestriction(deps.prisma, {
+    userId: scope.userId,
+    spaceId: scope.spaceId,
+    botId: bot.id,
+    explicitRestricted: options?.enterpriseRestricted ?? bot.enterpriseRestricted,
+  });
+  if (restriction.restricted) {
+    return { error: ENTERPRISE_RESTRICTION_REFUSAL };
+  }
   const modelDeps = { prisma: deps.prisma, ...deps.modelChange };
   const effective =
     bot.modelProvider && bot.modelId

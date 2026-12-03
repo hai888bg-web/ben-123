@@ -10,32 +10,41 @@ export { isSecretAskBlock } from "../asks/ask-kind.js";
 
 import { humanizeToolName } from "../messages/events.js";
 
-const APPROVAL_EXEMPT_TOOLS = new Set([
-  "computer_observe",
-  "computer_act",
-  "browser_navigate",
+const SHARED_SAFE_AND_EXEMPT_TOOLS = [
   "browser_snapshot",
-  "browser_act",
+  "computer_observe",
   "list_files",
   "user_computer_list",
+  "list_fleet",
   "read_file",
   "read_history",
+  "request_takeover",
+  "run_subagent",
+  "schedule_list",
   "search_history",
+  "message_bot",
+  "htg_job_status",
+  "htg_job_submit",
+  "trang_research",
+  "generate_narration_voice",
+] as const;
+
+const APPROVAL_EXEMPT_TOOLS = new Set<string>([
+  ...SHARED_SAFE_AND_EXEMPT_TOOLS,
+  "computer_act",
+  "browser_navigate",
+  "browser_act",
   "write_file",
   "shell",
   "open_path",
   "launch_app",
   "remember",
-  "request_takeover",
   "request_secret",
   "generate_secret",
-  "run_subagent",
   "spawn_bot",
   "schedule_create",
-  "schedule_list",
   "schedule_update",
   "schedule_cancel",
-  "list_fleet",
   "organize_bot",
   // The wallet owner approves every purchase in the wallet itself; a card here would ask twice.
   "request_purchase",
@@ -45,28 +54,18 @@ const APPROVAL_EXEMPT_TOOLS = new Set([
  * Built-ins that only look, or only speak to the owner: free even when outside text started the
  * run. Anything else, new tools included, is gated there (see outsideRunToolRequiresApproval).
  */
-const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set<string>([
+  ...SHARED_SAFE_AND_EXEMPT_TOOLS,
   "ask_user",
   "attach_file",
-  "browser_snapshot",
   "cloud_agent_status",
-  "computer_observe",
-  "list_files",
-  "user_computer_list",
-  "list_fleet",
   "list_secrets",
   "message_user",
   "purchase_status",
   "read_email",
-  "read_file",
-  "read_history",
   "recall_memory",
   "reflect_memory",
-  "request_takeover",
-  "run_subagent",
-  "schedule_list",
   "scratchpad_list",
-  "search_history",
   "skill_read",
   "task_catalog",
   "web_fetch",

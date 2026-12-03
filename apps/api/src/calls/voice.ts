@@ -49,6 +49,7 @@ import type { DeploymentVoice } from "../voice/deployment-config.js";
 import { hasDeploymentVoiceConsent } from "../voice/deployment-consent.js";
 import { voiceHttpError } from "../voice/http-errors.js";
 import { TRANSCRIBE, withSpeechCost } from "../voice/operator-cost.js";
+import { registerBotNarrationVoiceRoutes } from "./bot-narration-voice.js";
 import type { SpeechSummarizer } from "./speech-summary.js";
 import { voiceLinkOf } from "./voice-model-connection.js";
 
@@ -893,6 +894,8 @@ export function mountVoiceHttpRoutes(
     }
     return next();
   });
+
+  registerBotNarrationVoiceRoutes(app, deps, authenticate);
 
   app.post("/api/voice/speak", async (c) => {
     const actor = await authenticate(c);

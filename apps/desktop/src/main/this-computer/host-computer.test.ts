@@ -5,7 +5,7 @@ import path from "node:path";
 import * as hostComputerServer from "@rakazo/adapters/host-computer-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as setupStore from "../setup/setup-store.js";
-import { prepareHostComputer } from "./host-computer.js";
+import { hasValidHostConsent, prepareHostComputer } from "./host-computer.js";
 
 vi.mock("../setup/setup-store.js", async (actual) => {
   const store = await actual<typeof setupStore>();
@@ -155,5 +155,13 @@ describe("desktop local computer consent", () => {
     computer = await prepareHostComputer(root, "docker");
     computer.activate(true);
     expect(computer.isEnabled()).toBe(false);
+  });
+
+  it("validates 64-hex host-computer-consent strictly", () => {
+    const token = "a".repeat(64);
+    expect(hasValidHostConsent("", token)).toBe(false);
+    expect(hasValidHostConsent(null, token)).toBe(false);
+    expect(hasValidHostConsent("b".repeat(64), token)).toBe(false);
+    expect(hasValidHostConsent(token, token)).toBe(true);
   });
 });

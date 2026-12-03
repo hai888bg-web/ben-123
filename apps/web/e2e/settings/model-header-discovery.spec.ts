@@ -41,10 +41,10 @@ for (const surface of ["settings", "onboarding"] as const) {
       if (surface === "settings") {
         await completeOnboarding(page);
         await openUserSettings(page, "models");
-        await openModelConnection(page, "OpenAI-compatible");
+        await openModelConnection(page, "OpenAI-HT-Group");
       } else {
         await page.getByRole("combobox", { name: "Provider", exact: true }).click();
-        await page.getByRole("option", { name: "OpenAI-compatible", exact: true }).click();
+        await page.getByRole("option", { name: "OpenAI-HT-Group", exact: true }).click();
       }
       const pending = deferred<void>();
       await page.route(probePath, async (route) => {

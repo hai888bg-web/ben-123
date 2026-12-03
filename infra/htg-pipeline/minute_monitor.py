@@ -83,7 +83,9 @@ def docker_status():
                 binpath = cand
                 break
     binpath = binpath or "/usr/local/bin/docker"
-    prefix = os.environ.get("HTG_DOCKER_PREFIX", "rakazo-enterprise-local-")
+    prefix = os.environ.get("HTG_DOCKER_PREFIX", "").strip()
+    if not prefix:
+        return {"error": "DOCKER_MONITOR_NOT_CONFIGURED"}
     r = subprocess.run([binpath, "ps", "-a", "--format", "{{.Names}}\t{{.Status}}"], text=True, capture_output=True, timeout=7)
     if r.returncode != 0:
         return {"error": "DOCKER_PS_EXIT_" + str(r.returncode)}
@@ -95,21 +97,27 @@ def docker_status():
     return out
 
 def url_status(url):
+    if not url.strip():
+        return {"error": "HTTP_MONITOR_NOT_CONFIGURED"}
     r = subprocess.run(["/usr/bin/curl", "--max-time", "5", "--silent", "--output", "/dev/null",
                         "--write-out", "%{http_code} %{time_total}", url], capture_output=True, text=True, timeout=7)
     parts = r.stdout.strip().split()
     return {"code": int(parts[0]) if parts and parts[0].isdigit() else 0,
             "seconds": float(parts[1]) if len(parts) > 1 else None, "exit": r.returncode}
 def latest_bots():
-    pghost = os.environ.get("PGHOST", str(pathlib.Path.home()/"Library/Application Support/RakazoPostgres/socket"))
-    pgport = os.environ.get("PGPORT", "5433")
-    pguser = os.environ.get("PGUSER", "rakazo_native_admin")
-    pgdatabase = os.environ.get("PGDATABASE", "rakazo")
-    env = dict(os.environ, PGHOST=pghost, PGPORT=pgport, PGUSER=pguser, PGDATABASE=pgdatabase,
-               PGCONNECT_TIMEOUT="2", PGOPTIONS="-c statement_timeout=2000")
-    sql = """SELECT DISTINCT ON (b.name) b.name,r.status,r.trigger,to_char(r."createdAt"+interval '7 hours','YYYY-MM-DD HH24:MI:SS'),(r.error is not null) FROM runs r JOIN bots b ON b.id=r."botId" WHERE b.name IN ('Sỹ','Trang','Huy','Duy') ORDER BY b.name,r."createdAt" DESC;"""
-    r = subprocess.run(["/opt/homebrew/bin/psql", "-X", "-A", "-t", "-c", sql],
-                       env=env, text=True, capture_output=True, timeout=5)
+    keys = ("PGHOST", "PGPORT", "PGUSER", "PGDATABASE", "HTG_MONITOR_SPACE_ID")
+    bot_names = [os.environ.get(f"HTG_MONITOR_BOT_{i}", "").strip() for i in range(1, 5)]
+    if any(not os.environ.get(k, "").strip() for k in keys) or len(set(bot_names)) != 4 or not all(bot_names):
+        return {"error": "BOT_MONITOR_NOT_CONFIGURED"}
+    env = dict(os.environ, PGCONNECT_TIMEOUT="2", PGOPTIONS='-c statement_timeout=2000 -c default_transaction_read_only=on')
+    sql = """BEGIN READ ONLY;
+SET LOCAL app.space_id = :'space';
+SELECT DISTINCT ON (b.name) b.name,r.status,r.trigger,to_char(r."createdAt"+interval '7 hours','YYYY-MM-DD HH24:MI:SS'),(r.error is not null) FROM runs r JOIN bots b ON b.id=r."botId" WHERE b.name IN (:'bot_1', :'bot_2', :'bot_3', :'bot_4') ORDER BY b.name,r."createdAt" DESC;
+COMMIT;"""
+    bot_variables = [arg for i, name in enumerate(bot_names, 1) for arg in ("-v", f"bot_{i}={name}")]
+    r = subprocess.run(["/opt/homebrew/bin/psql", "-wXqAt", "-v", "ON_ERROR_STOP=1",
+                        "-v", f"space={env['HTG_MONITOR_SPACE_ID']}", *bot_variables],
+                       env=env, input=sql+"\n", text=True, capture_output=True, timeout=5)
     if r.returncode != 0:
         return {"error": "PG_EXIT_" + str(r.returncode)}
     out = {}
@@ -149,8 +157,8 @@ def main():
     started = time.monotonic()
     state = {"timestamp": now_iso(), "interval_seconds": 60, "warnings": []}
     funcs = {"pipeline": lambda: inspect_jobs(p, previous.get("pipeline", {})), "docker": docker_status,
-             "admin": lambda: url_status(os.environ.get("HTG_ADMIN_URL", "https://admin.vuatudong.com/")),
-             "employee": lambda: url_status(os.environ.get("HTG_EMPLOYEE_URL", "https://nv.vuatudong.com/")), "bots": latest_bots,
+             "admin": lambda: url_status(os.environ.get("HTG_ADMIN_URL", "")),
+             "employee": lambda: url_status(os.environ.get("HTG_EMPLOYEE_URL", "")), "bots": latest_bots,
              "resources": lambda: resource_status(root), "worker": lambda: worker_status(p)}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         pending = {pool.submit(f): k for k,f in funcs.items()}

@@ -135,7 +135,7 @@ test("imports an OpenClaw folder and another assistant's document as new bots", 
   const panel = await openImport(page);
   // One step at a time: only where the agent comes from, with no Back on the first step.
   await expect(panel.getByRole("button")).toHaveCount(6);
-  for (const name of ["OpenClaw", "Hermes", "Grok Bot", "Rakazo", "Another assistant"]) {
+  for (const name of ["OpenClaw", "Hermes", "Grok Bot", "HT-Group", "Another assistant"]) {
     await expect(origin(panel, name)).toBeVisible();
   }
   await captureScreenshot(page, testInfo, "agent-import-choose");
@@ -202,7 +202,7 @@ test("imports an OpenClaw folder and another assistant's document as new bots", 
   await expect(mcp.getByRole("checkbox", { name: "docs" })).toBeChecked();
   await expect(mcp.getByText("Credentials: Authorization", { exact: true })).toBeVisible();
   await expect(mcp.getByRole("checkbox", { name: "files" })).toBeDisabled();
-  await expect(mcp.getByText("Not supported in Rakazo", { exact: true })).toBeVisible();
+  await expect(mcp.getByText("Not supported in HT-Group", { exact: true })).toBeVisible();
   await captureScreenshot(page, testInfo, "agent-import-compatibility");
   // Choices made before the opt-in survive it, in both directions.
   const nameBox = homePreview.getByRole("textbox", { name: "Name" });
@@ -295,8 +295,8 @@ test("imports an OpenClaw folder and another assistant's document as new bots", 
   }
   await preview.getByRole("button", { name: "Not imported", exact: true }).click();
   await expect(preview.getByTestId("agent-import-skipped").getByRole("listitem")).toHaveText([
-    /IDENTITY\.md: Emoji\s*Not used by Rakazo/,
-    /TOOLS\.md\s*Not used by Rakazo/,
+    /IDENTITY\.md: Emoji\s*Not used by HT-Group/,
+    /TOOLS\.md\s*Not used by HT-Group/,
   ]);
   // IDENTITY.md names and describes the bot; it is not part of its instructions.
   await expect(preview.getByRole("textbox", { name: "Name" })).toHaveValue("Pebble");
@@ -588,7 +588,7 @@ test("imports every Bot in a Grok Bot export at once", async ({ page }) => {
   expect(routines.every((routine) => !routine.active)).toBe(true);
 });
 
-test("imports bots from their Rakazo exports", async ({ page, browser }, testInfo) => {
+test("imports bots from their HT-Group exports", async ({ page, browser }, testInfo) => {
   const stamp = Date.now();
   // Bots set up and exported in another account, as a bot's Export saves them.
   const elsewhere = await browser.newContext();
@@ -659,12 +659,12 @@ test("imports bots from their Rakazo exports", async ({ page, browser }, testInf
   await page.goto("/app");
   await page.waitForURL(/\/app\/[^/]+$/);
   const panel = await openImport(page);
-  await origin(panel, "Rakazo").click();
+  await origin(panel, "HT-Group").click();
   const rakazo = panel.getByTestId("agent-import-rakazo");
   const chooser = rakazo.getByTestId("agent-import-rakazo-file");
   await chooser.setInputFiles(write("notes.json", { title: "Garden notes", items: [] }));
   await expect(panel.getByTestId("agent-import-error")).toHaveText(
-    "That isn't a bot export from Rakazo.",
+    "That isn't a bot export from HT-Group.",
   );
   await captureScreenshot(page, testInfo, "agent-import-rakazo-not-export");
   await chooser.setInputFiles(write("juniper-export.json", juniper));
@@ -712,7 +712,7 @@ test("imports bots from their Rakazo exports", async ({ page, browser }, testInf
     bot: { ...otter.bot, name: "Heron", instructions: "x".repeat(BOT_INSTRUCTIONS_MAX_LENGTH + 1) },
   };
   const again = await openImport(page);
-  await origin(again, "Rakazo").click();
+  await origin(again, "HT-Group").click();
   const batch = again.getByTestId("agent-import-rakazo");
   const files = batch.getByTestId("agent-import-rakazo-file");
   await files.setInputFiles(

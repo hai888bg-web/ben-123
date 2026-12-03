@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import type {
   AgentContextStrategy,
   AgentRuntime,
@@ -27,7 +26,6 @@ import type {
 import {
   BillingEmulator,
   CodexCatalogCache,
-  closeServerFoundation,
   configuredMessaging,
   contentKeyProviderFromEnv,
   createAgentHomeStore,
@@ -44,6 +42,7 @@ import {
   createRunRuntime,
   createRunSandbox,
   createTicketChangeNotifier,
+  createUserDevicesLocalAiTransport,
   drainRuns,
   GraphileJobPublisher,
   InMemoryJobQueue,
@@ -85,13 +84,7 @@ import {
   runAsSystem,
 } from "@rakazo/db";
 import type { Logger } from "@rakazo/logging";
-import {
-  bestEffort,
-  createServiceLogger,
-  getLogger,
-  installLogger,
-  SERVICE_NAMES,
-} from "@rakazo/logging";
+import { createServiceLogger, getLogger, installLogger, SERVICE_NAMES } from "@rakazo/logging";
 import { requestLogging } from "@rakazo/logging/hono";
 import { MarkdownMemoryStore } from "@rakazo/memory";
 import { Hono } from "hono";
@@ -111,7 +104,6 @@ import { requestSessions } from "./auth/request-session.js";
 import { createAuthResponseAudit } from "./auth/security-audit.js";
 import { accountLifecycleHooks } from "./auth/session-hooks.js";
 import { isTrustedOrigin, mobileAuthOrigins } from "./auth/trusted-origins.js";
-import { mountUserDeviceRoutes } from "./auth/user-devices.js";
 import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
 import { mountBotAccess, prepareMcpAuthorization } from "./bot-access/public-api-routes.js";
@@ -123,6 +115,7 @@ import { mountScreenTarget } from "./computers/screen-proxy.js";
 import { storeInboundAttachment } from "./content/artifacts.js";
 import { mountPageAppRoutes } from "./content/page-app-routes.js";
 import { mountSharedPages } from "./content/shared-pages.js";
+import { mountDuyYoutubeRoutes } from "./duy-channels/routes.js";
 import { apiEmail, emailErrorLogger } from "./email/email.js";
 import { mountEmailInboundRoute } from "./email/email-inbound.js";
 import { lifecycleEmailScheduler } from "./email/lifecycle-email.js";
@@ -132,6 +125,7 @@ import type { AppEnv } from "./env.js";
 import { loadEnv, withEnvOverrides } from "./env.js";
 import { mountAppAssociation } from "./http/app-association.js";
 import type { AppLifecycle } from "./http/app-lifecycle.js";
+import { createAppStop, mountDeviceAndHtgRoutes } from "./http/app-shutdown.js";
 import { clientSurfaceLogging } from "./http/client-build.js";
 import {
   clientIpMiddleware,
@@ -156,7 +150,6 @@ import { mountMeetingCalendarHttp } from "./meetings/calendar/calendar-routes.js
 import { createMeetingAnswers } from "./meetings/meeting-answers.js";
 import { mountMeetingWebhook } from "./meetings/meeting-routes.js";
 import { startMessagingRuntime } from "./messaging/messaging-runtime.js";
-import { settleWithTimeout } from "./messaging/team-chat-startup.js";
 import { recordSignInEnded } from "./models/model-connect-analytics.js";
 import type { RouterDeps } from "./router.js";
 import { createRouter, routerEnv } from "./router.js";
@@ -167,9 +160,6 @@ import { afterSpaceDeparture } from "./spaces/space-departure.js";
 import { cspReportRoutes } from "./telemetry/csp-report.js";
 import { monitoringRoutes } from "./telemetry/monitoring.js";
 import { mountWebhookHttpRoutes } from "./webhooks/webhook.js";
-
-// A stop that hands runs back is allowed 30 seconds before the process is killed.
-const REQUEST_DRAIN_MS = 20_000;
 
 export interface AppHandles extends AppLifecycle {
   app: Hono;
@@ -413,12 +403,37 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     },
   );
   const { mcpOAuth, mcp, pipedream, integrationSettings, stack, userCloudAgents } = connectors;
+  const userDeviceSecret = userDeviceForwardSecret(env.encryptionKey);
+  const address = await userDeviceInternalAddress(env);
+  const userDeviceHub = env.userDevicesEnabled
+    ? new UserDeviceHub({
+        prisma,
+        address,
+        adminEmails: env.adminEmails,
+      })
+    : undefined;
+  const userDevices = userDeviceHub
+    ? new UserDevices({
+        prisma,
+        forwardSecret: userDeviceSecret,
+        hub: userDeviceHub,
+        adminEmails: env.adminEmails,
+      })
+    : undefined;
+  const localAiGateway = createUserDevicesLocalAiTransport(userDevices);
+  const deviceSessions = {
+    prisma,
+    devices:
+      userDevices ??
+      new UserDevices({ prisma, forwardSecret: userDeviceSecret, adminEmails: env.adminEmails }),
+  };
   const baseRuntime =
     runtimeOverride ??
     (env.agentRuntime === "scripted"
       ? new ScriptedAgentRuntime()
       : new PiAgentRuntime({
           sessionRoot: env.piSessionRecording ? piSessionsRoot(env.dataDir) : undefined,
+          localAiGateway,
         }));
   const { pushTokens, notifications, workActivities } = await createPushDelivery({
     prisma,
@@ -450,16 +465,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     meetings,
     meetingCalendar,
   };
-  const userDeviceSecret = userDeviceForwardSecret(env.encryptionKey);
-  const address = await userDeviceInternalAddress(env);
-  const userDeviceHub = env.userDevicesEnabled ? new UserDeviceHub({ prisma, address }) : undefined;
-  const userDevices = userDeviceHub
-    ? new UserDevices({ prisma, forwardSecret: userDeviceSecret, hub: userDeviceHub })
-    : undefined;
-  const deviceSessions = {
-    prisma,
-    devices: userDevices ?? new UserDevices({ prisma, forwardSecret: userDeviceSecret }),
-  };
+
   const directory = await scimDirectory(prisma, env);
   const mcpAuth = await prepareMcpAuthorization(env, prisma);
   const auth = createAuth(prisma, {
@@ -548,7 +554,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       contextStrategy,
       prisma,
       runtime: baseRuntime,
-      pageRevisionRuntime: runtimeOverride ?? new PiAgentRuntime(),
+      pageRevisionRuntime: runtimeOverride ?? new PiAgentRuntime({ localAiGateway }),
       codexCatalog,
       sandbox,
       memory,
@@ -579,6 +585,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         : undefined,
       cloudAgent,
       userDevices: botUserDevices,
+      localAiGateway,
       paymentWallet,
       realtime,
       web,
@@ -650,7 +657,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     }),
     (error) => getLogger().error("stalled organization deletion failed", error),
   );
-  const meetingRuntime = new PiAgentRuntime();
+  const meetingRuntime = new PiAgentRuntime({ localAiGateway });
   const meetingMedia =
     meetingMediaConfig &&
     meetingProvider &&
@@ -720,6 +727,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     connectors: stack.connector,
     remoteConnectors,
     modelConnectionFetch,
+    localAiGateway,
+    htgWorkerDisconnect: userDevices
+      ? (userId, mode) => userDevices.disconnectUserHtgWorkers(userId, mode)
+      : undefined,
     // The scripted runtime never calls a provider, so neither does its connect.
     modelConnectionCheck: env.agentRuntime === "pi" ? verifyModelServesAgents : undefined,
     artifacts,
@@ -843,22 +854,18 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     sandboxProvider: env.sandboxProvider,
     prisma,
   });
-  if (userDeviceHub && userDevices) {
-    mountUserDeviceRoutes(app, {
-      prisma,
-      hub: userDeviceHub,
-      devices: userDevices,
-      forwardSecret: userDeviceSecret,
-      pairingSecret: createHmac("sha256", env.encryptionKey)
-        .update("rakazo:user-device-pair:v1")
-        .digest("hex"),
-      session: async (request) => {
-        const found = await readSession(request);
-        return found ? { userId: found.user.id, sessionId: found.session.id } : null;
-      },
-      trustedOrigin: (origin) => isTrustedOrigin(origin, env),
-    });
-  }
+  mountDeviceAndHtgRoutes(app, {
+    prisma,
+    secrets,
+    encryptionKey: env.encryptionKey,
+    adminEmails: env.adminEmails,
+    sessionActor,
+    readSession,
+    trustedOrigin: (origin) => isTrustedOrigin(origin, env),
+    userDeviceHub,
+    userDevices,
+    userDeviceSecret,
+  });
   if (messagingInstallations) {
     // Slack's registered redirect; the signed-in app finishes it so only the installer can.
     app.get("/api/v1/messaging/install/slack/callback", (c) => {
@@ -872,6 +879,12 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   mountAccountExportRoute(app, { prisma, auth, artifacts, home });
   mountAuditExportRoute(app, { prisma, sessionActor });
   mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw), env);
+  mountDuyYoutubeRoutes(app, {
+    dataDir: env.dataDir,
+    webOrigin: env.webOrigin,
+    sessionActor,
+    trustedOrigin: (origin) => isTrustedOrigin(origin, env),
+  });
   mountAccountImportRoute(
     app,
     { ...spaceDeletionDeps, maxArtifactBytes: env.maxUploadSizeBytes },
@@ -943,7 +956,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     ),
   );
 
-  let stopped: Promise<void> | undefined;
   return {
     app,
     prisma,
@@ -959,41 +971,30 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     awaitIdle: inMemoryJobs ? () => inMemoryJobs.awaitIdle() : undefined,
     backgroundFailures: inMemoryJobs ? () => inMemoryJobs.failureCounts() : undefined,
     handleUpgrade: userDeviceHub?.handleUpgrade,
-    stop: (options = {}) => {
-      if (!options.letRunsFinish) runDrain.end();
-      stopped ??= (async () => {
-        // Abort in-flight continueRun boot waits before draining jobs so stop() cannot sit
-        // on waitForComputerReady for the full boot-wait window during shared Postgres journeys.
-        // It also ends run claims at once, while ordinary requests still finish.
-        shutdown.abort();
-        // Aborted runs hand themselves back while realtime is still open to announce them.
-        const runsStopped = runs?.stop();
-        // The next release polls for chat messages now; replies from turns still running send.
-        await messagingRuntime?.stopReceiving();
-        await options.connectionsClosed;
-        // Handlers still running would otherwise query the pool after it ends.
-        const requestsSettled = settleWithTimeout(inFlight.settled(), REQUEST_DRAIN_MS);
-        auth.disposeOidcDiscovery();
-        await userDeviceHub?.close();
-        await oauthLogins.abortAll();
-        await stopReferralEmails?.();
-        await stopHomeRetention?.();
-        await stopOrganizationDeletions();
-        await reconciler?.stop();
-        await oauthTokenUpgrade;
-        await mcpArgsMove;
-        await runsStopped;
-        await messagingRuntime?.stop();
-        await requestsSettled;
-        await botEmail?.drain?.();
-        await email?.drain?.();
-        await closeServerFoundation(foundation, { jobs, connectors });
-        await bestEffort("close database pool", created.pool?.end());
-        await bestEffort("close job database pool", ownedJobPool?.end());
-        await analytics?.flush();
-        await logger.flush({ timeoutMs: 2_000 });
-      })();
-      return stopped;
-    },
+    stop: createAppStop({
+      runDrain,
+      shutdown,
+      runs,
+      messagingRuntime,
+      inFlight,
+      auth,
+      userDeviceHub,
+      oauthLogins,
+      stopReferralEmails,
+      stopHomeRetention,
+      stopOrganizationDeletions,
+      reconciler,
+      oauthTokenUpgrade,
+      mcpArgsMove,
+      botEmail,
+      email,
+      foundation,
+      jobs,
+      connectors,
+      pool: created.pool,
+      ownedJobPool,
+      analytics,
+      logger,
+    }),
   };
 }

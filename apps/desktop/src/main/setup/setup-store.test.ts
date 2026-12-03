@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import {
   clearSetup,
   readSavedSetup,
   readSetup,
+  resolveExistingUserDataDir,
   savedStartupTarget,
   setupFilePath,
   writeSetup,
@@ -123,5 +124,19 @@ describe("setup store", () => {
   it("does not buffer an oversized saved setup", async () => {
     await writeFile(setupFilePath(userData), " ".repeat(64 * 1024 + 1), "utf8");
     await expect(readSetup(userData)).resolves.toBeNull();
+  });
+
+  it("reuses the existing Rakazo directory only when current userData has no setup", async () => {
+    const appData = path.dirname(userData);
+    const legacy = path.join(appData, "Rakazo");
+    const current = path.join(appData, "HT-Group");
+    await mkdir(legacy, { recursive: true });
+    await writeFile(setupFilePath(legacy), "{}", "utf8");
+    expect(resolveExistingUserDataDir(current, appData)).toBe(legacy);
+    await mkdir(current, { recursive: true });
+    await writeFile(setupFilePath(current), "{}", "utf8");
+    expect(resolveExistingUserDataDir(current, appData)).toBeNull();
+    await rm(legacy, { recursive: true, force: true });
+    await rm(current, { recursive: true, force: true });
   });
 });

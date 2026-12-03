@@ -60,6 +60,7 @@ import {
   createGroupRepos,
   createRepos,
   recordSecurityEvent,
+  runAsSystem,
   runAsTenant,
 } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
@@ -69,6 +70,14 @@ import { createAgentSkillsService } from "../bots/agent-skills.js";
 import { createBotRemoval } from "../bots/bot-removal.js";
 import { rosterChangeFor } from "../bots/roster-procedures.js";
 import { createTaughtSkillsService } from "../bots/taught-skills.js";
+import { redactOutputForEmployee } from "../enterprise/dto-redaction.js";
+import { resolveEnterpriseOrganizationId } from "../enterprise/enterprise-context.js";
+import {
+  assertEmployeeRouteAllowed,
+  isLicenseStillActive,
+  resolveSpaceOrganizationId,
+  verifyEmployeeLicense,
+} from "../enterprise/license-gate.js";
 import { createMcpServers } from "../integrations/mcp-servers.js";
 import { createModelConnector, prepareAllowedThinkingLevels } from "../models/model-credentials.js";
 import type { RouterDeps } from "../router.js";
@@ -113,6 +122,10 @@ export function createRouterContext(deps: RouterDeps) {
     sessionId?: string;
     browserSessionCookie?: string;
     nativeSessionId?: string;
+    /** Device ID do Employee Client gửi qua header `x-rakazo-device-id` (Device Binding). */
+    deviceId?: string;
+    /** Địa chỉ IP thật của Client (lấy qua reverse proxy / tunnel) để ghi Heartbeat & Audit. */
+    clientIp?: string;
     signal?: AbortSignal;
     /** Re-runs the request's auth so a long-lived stream notices sign-out and revocation. */
     stillAuthorized?: () => Promise<boolean>;
@@ -310,7 +323,7 @@ export function createRouterContext(deps: RouterDeps) {
           ? {
               ...entry,
               managed: true,
-              billing: runsOnHostedCredits(auth, entry) ? "Uses Rakazo credits" : entry.billing,
+              billing: runsOnHostedCredits(auth, entry) ? "Uses HT-Group credits" : entry.billing,
             }
           : entry,
       );
@@ -631,12 +644,89 @@ export function createRouterContext(deps: RouterDeps) {
   const signedIn = os.middleware(async ({ context, next, path }) => {
     const actor = context.actor;
     if (!actor) throw new ORPCError("UNAUTHORIZED");
+    // Xác định organizationId của Space đang mở để License Gate kiểm tra đúng phạm vi tổ chức.
+    const spaceOrganizationId = await resolveSpaceOrganizationId(deps.prisma, actor.spaceId);
+    // LICENSE GATE: Chặn mọi request (kể cả SSE stream) nếu License hết hạn, bị khóa hoặc vượt maxDevices.
+    const enterprise = await verifyEmployeeLicense(deps.prisma, {
+      userId: actor.userId,
+      organizationId: spaceOrganizationId,
+      email: actor.email,
+      adminEmails: deps.env?.adminEmails,
+      deviceId: context.deviceId,
+      sessionId: context.sessionId,
+    });
+    let effectiveActor = actor;
+    if (
+      spaceOrganizationId &&
+      typeof deps.prisma?.organization?.findUnique === "function" &&
+      typeof deps.prisma?.spaceMember?.findFirst === "function"
+    ) {
+      const enterpriseOrgId =
+        enterprise.organizationId ??
+        (enterprise.isAdmin
+          ? await resolveEnterpriseOrganizationId(deps.prisma, actor, enterprise)
+          : null);
+      if (enterpriseOrgId && enterpriseOrgId !== spaceOrganizationId) {
+        const org = await runAsSystem("check personal signup org for space switch", () =>
+          deps.prisma.organization.findUnique({
+            where: { id: spaceOrganizationId },
+            select: { slug: true },
+          }),
+        );
+        if (org?.slug?.startsWith("user-")) {
+          const [anyLic, anyDept, targetSpaceMember] = await runAsSystem(
+            "resolve enterprise default space membership",
+            () =>
+              Promise.all([
+                typeof deps.prisma?.employeeLicense?.findFirst === "function"
+                  ? deps.prisma.employeeLicense.findFirst({
+                      where: { organizationId: spaceOrganizationId },
+                      select: { id: true },
+                    })
+                  : Promise.resolve(null),
+                typeof deps.prisma?.department?.findFirst === "function"
+                  ? deps.prisma.department.findFirst({
+                      where: { organizationId: spaceOrganizationId },
+                      select: { id: true },
+                    })
+                  : Promise.resolve(null),
+                deps.prisma.spaceMember.findFirst({
+                  where: {
+                    userId: actor.userId,
+                    space: { organizationId: enterpriseOrgId, isDefault: true, deletingAt: null },
+                  },
+                  select: { spaceId: true },
+                }),
+              ]),
+          );
+          if (!anyLic && !anyDept && targetSpaceMember) {
+            effectiveActor = { ...actor, spaceId: targetSpaceMember.spaceId };
+          }
+        }
+      }
+    }
     // Listing their Spaces stays open, so a member can switch out of a paused one.
-    if (path.join(".") !== "spaces.list") await assertSpaceNotPaused(deps.prisma, actor.spaceId);
-    return asTenant(actor, () => next({ context: { ...context, actor } }));
+    if (path.join(".") !== "spaces.list") {
+      await assertSpaceNotPaused(deps.prisma, effectiveActor.spaceId);
+    }
+    const checkActiveLicense = () =>
+      isLicenseStillActive(deps.prisma, actor.userId, {
+        email: actor.email,
+        adminEmails: deps.env?.adminEmails,
+        organizationId: enterprise.organizationId ?? spaceOrganizationId,
+      });
+    const baseStillAuthorized = context.stillAuthorized;
+    const stillAuthorized = baseStillAuthorized
+      ? async () => (await baseStillAuthorized()) && (await checkActiveLicense())
+      : checkActiveLicense;
+    return asTenant(effectiveActor, () =>
+      next({ context: { ...context, actor: effectiveActor, enterprise, stillAuthorized } }),
+    );
   });
 
   const authed = os.use(signedIn).use(async ({ context, next, path }, input) => {
+    // RBAC ROUTE GUARD: Chặn nhân viên truy cập trực tiếp vào cấu hình Skills, MCP, Vault, API Keys.
+    assertEmployeeRouteAllowed(context.enterprise, path);
     const result = await next();
     const event = procedureSecurityEvent(path, input, context.actor, result.output);
     if (event) await recordSecurityEvent(event);
@@ -644,7 +734,11 @@ export function createRouterContext(deps: RouterDeps) {
     if (rosterChange) void deps.events?.publishRosterChange?.(rosterChange);
     for (const kind of spaceChangesFor(path))
       void deps.events?.publishSpaceChange?.(context.actor.spaceId, kind);
-    return result;
+    // DTO REDACTION: Tự động cắt bỏ 100% prompt, skills, mcpServers, credentials trước khi trả về Employee.
+    return {
+      ...result,
+      output: redactOutputForEmployee(context.enterprise, path, result.output),
+    };
   });
 
   const callsEnabled = authed.use(async ({ next }) => {

@@ -36,6 +36,7 @@ import {
 } from "./configured-sandbox.js";
 import type { SandboxProviderOptions } from "./sandbox-factory.js";
 import { createSandboxProvider } from "./sandbox-factory.js";
+import { sandboxNotFoundError } from "./sandbox-errors.js";
 import { sandboxKindCapabilities } from "./sandbox-kind-capabilities.js";
 
 export async function createRunSandbox(
@@ -225,7 +226,10 @@ export class HostAwareSandbox implements SandboxProvider {
     return provider.environment?.(computer, context);
   }
 
-  prepare(computer: ComputerRef, context: AdapterContext) {
+  async prepare(computer: ComputerRef, context: AdapterContext) {
+    if (computer.kind === "desktop" && !(await this.hostEnabled())) {
+      throw sandboxNotFoundError("Local computer access is disabled");
+    }
     return this.route(computer).prepare(computer, context);
   }
 
@@ -239,11 +243,14 @@ export class HostAwareSandbox implements SandboxProvider {
     yield* this.route(computer).execute(computer, request, context);
   }
 
-  workspaceDirectories(
+  async workspaceDirectories(
     computer: ComputerRef,
     request: WorkspaceDirectoryRequest,
     context: AdapterContext,
   ) {
+    if (computer.kind === "desktop" && !(await this.hostEnabled())) {
+      throw sandboxNotFoundError("Local computer access is disabled");
+    }
     return manageComputerWorkspaceDirectories(this.route(computer), computer, request, context);
   }
 
@@ -345,11 +352,17 @@ export class HostAwareSandbox implements SandboxProvider {
     );
   }
 
-  stop(computer: ComputerRef, context: AdapterContext, options?: { discardUnsaved?: boolean }) {
+  async stop(
+    computer: ComputerRef,
+    context: AdapterContext,
+    options?: { discardUnsaved?: boolean },
+  ) {
+    if (computer.kind === "desktop" && !(await this.hostEnabled())) return;
     return this.route(computer).stop(computer, context, options);
   }
 
-  destroy(computer: ComputerRef, context: AdapterContext) {
+  async destroy(computer: ComputerRef, context: AdapterContext) {
+    if (computer.kind === "desktop" && !(await this.hostEnabled())) return;
     return this.route(computer).destroy(computer, context);
   }
 }

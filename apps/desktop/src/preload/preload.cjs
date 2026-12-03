@@ -15,6 +15,18 @@ function subscribe(channel) {
 contextBridge.exposeInMainWorld("rakazoDesktop", {
   platform: process.platform,
   nativeWindowFrame: process.platform === "win32",
+  aiGateway: {
+    status: () => ipcRenderer.invoke("desktop.aiGateway.status"),
+    restart: () => ipcRenderer.invoke("desktop.aiGateway.restart"),
+    startLogin: (provider) => ipcRenderer.invoke("desktop.aiGateway.startLogin", provider),
+    loginStatus: (sessionId) => ipcRenderer.invoke("desktop.aiGateway.loginStatus", sessionId),
+    sendLoginInput: (sessionId, text) =>
+      ipcRenderer.invoke("desktop.aiGateway.sendLoginInput", sessionId, text),
+    cancelLogin: (sessionId) => ipcRenderer.invoke("desktop.aiGateway.cancelLogin", sessionId),
+    removeAccount: (fileName) => ipcRenderer.invoke("desktop.aiGateway.removeAccount", fileName),
+    toggleAccount: (fileName, disabled) =>
+      ipcRenderer.invoke("desktop.aiGateway.toggleAccount", fileName, disabled),
+  },
   clipboard: {
     writeText: (text) => ipcRenderer.invoke("desktop.clipboard.write", text),
   },

@@ -258,10 +258,10 @@ test("connects, lists, and uses an OpenAI-compatible endpoint", async ({ page },
     await page.getByRole("button", { name: "Add provider", exact: true }).click();
     const providerSearch = page.getByRole("combobox", { name: "Add provider", exact: true });
     await expect(providerSearch).toBeVisible();
-    await providerSearch.fill("compatible");
+    await providerSearch.fill("HT-Group");
     await captureScreenshot(page, testInfo, "add-provider-list-search");
     await providerSearch.press("Escape");
-    await openModelConnection(page, "OpenAI-compatible");
+    await openModelConnection(page, "OpenAI-HT-Group");
     await page.getByLabel("OpenAI-compatible server URL").fill(baseUrl);
     await page.getByLabel("Model id").fill("manual-model-not-listed");
 
@@ -299,7 +299,7 @@ test("connects, lists, and uses an OpenAI-compatible endpoint", async ({ page },
     await captureScreenshot(page, testInfo, "openai-compatible-header-edit");
 
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(modelConnectionDialog(page, "OpenAI-compatible")).toBeHidden();
+    await expect(modelConnectionDialog(page, "OpenAI-HT-Group")).toBeHidden();
     await pickReopenedModel(page);
     await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
     await expect(page.getByTestId("model-role-main").getByTestId("model-role-row-1")).toContainText(
@@ -326,7 +326,7 @@ test("connects, lists, and uses an OpenAI-compatible endpoint", async ({ page },
     await modelSettings.getByRole("button", { name: "Back", exact: true }).click();
     await page.getByRole("button", { name: "Close model settings" }).click();
     await openUserSettings(page, "models");
-    const saved = await manageModelConnection(page, "OpenAI-compatible");
+    const saved = await manageModelConnection(page, "OpenAI-HT-Group");
     await captureScreenshot(page, testInfo, "model-provider-models");
     await saved.getByRole("button", { name: "Enabled models", exact: true }).click();
     await expect(saved.getByRole("checkbox", { name: SECOND_MODEL_ID })).toBeChecked();
@@ -483,7 +483,7 @@ test("a refused private model server names the setting that allows it", async ({
   );
 
   await openUserSettings(page, "models");
-  const dialog = await openModelConnection(page, "OpenAI-compatible");
+  const dialog = await openModelConnection(page, "OpenAI-HT-Group");
   await dialog.getByLabel("OpenAI-compatible server URL").fill("http://192.168.1.20:1234/v1");
   await expect(dialog.getByText(message, { exact: true })).toBeVisible();
   await captureScreenshot(page, testInfo, "openai-compatible-private-endpoint-refused");
@@ -560,14 +560,14 @@ test("model funding connections", async ({ page }, testInfo) => {
   await openUserSettings(page, "models");
   const main = page.getByTestId("model-role-main");
   await main.getByRole("button", { name: "Change Reasoning model", exact: true }).click();
-  await expect(page.locator("[cmdk-group]").filter({ hasText: "Rakazo credits" })).toBeVisible();
+  await expect(page.locator("[cmdk-group]").filter({ hasText: "HT-Group credits" })).toBeVisible();
   await captureScreenshot(page, testInfo, "model-funding-connections-picker");
   await page
     .locator("[cmdk-group]")
-    .filter({ hasText: "Rakazo credits" })
+    .filter({ hasText: "HT-Group credits" })
     .getByRole("option", { name: "Reasoning model", exact: true })
     .click();
-  await expect(main.getByTestId("model-role-row-1")).toContainText("Rakazo credits");
+  await expect(main.getByTestId("model-role-row-1")).toContainText("HT-Group credits");
   expect(settings.primary).toEqual({
     provider: model.provider,
     modelId: model.id,

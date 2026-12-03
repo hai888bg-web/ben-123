@@ -18,7 +18,7 @@ import { pageAppsSupported } from "./page-apps-support.js";
 import type { InstalledPageApp } from "./registry.js";
 import { createRegistry } from "./registry.js";
 
-/** The origin of the local server Rakazo itself runs, while the app is set up to use it. */
+/** The origin of the local server HT-Group itself runs, while the app is set up to use it. */
 function managedLocalServer(): string | null {
   return desktop.currentSetup?.mode === "new" ? serverOrigin(desktop.localStack.webUrl()) : null;
 }
@@ -28,7 +28,7 @@ function callerServer(event: IpcCaller) {
   return serverOrigin(event.senderFrame?.url);
 }
 
-/** The `pageApps` bridge, where Rakazo can make page apps. */
+/** The `pageApps` bridge, where HT-Group can make page apps. */
 export function registerPageApps(userDataDir: string) {
   if (!pageAppsSupported()) return;
   const appData = app.getPath("appData");
@@ -66,7 +66,7 @@ export function registerPageApps(userDataDir: string) {
     }
   };
   /**
-   * The apps the caller's server installed. Rakazo's own local server can come back on another
+   * The apps the caller's server installed. HT-Group's own local server can come back on another
    * port, so while the window shows it, it also takes the local apps and moves them to its port;
    * any other server on this computer only ever sees the apps it installed.
    */

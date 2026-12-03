@@ -12,9 +12,6 @@ MANIFEST=pathlib.Path(os.environ.get("HTG_SKILL_MANIFEST",str(ROOT/"versions/man
 def _load_manifest():
  if MANIFEST.is_file():
   return json.loads(MANIFEST.read_text()),MANIFEST
- alt=(ROOT.parents[1]/"data/operator/htg-pipeline-v3-20261130/versions/manifest-v3.json") if len(ROOT.parents)>1 else None
- if alt and alt.is_file():
-  return json.loads(alt.read_text()),alt
  return {"version":"3.0.0","archive_sha256":""},MANIFEST
 SKILL_MANIFEST,_MANIFEST_USED=_load_manifest()
 VERSION=SKILL_MANIFEST["archive_sha256"]
@@ -101,8 +98,6 @@ NON_RETRYABLE_CODES={
 }
 _TENANT_LOCKS={}
 _TENANT_LOCKS_GUARD=threading.Lock()
-_DB_INIT_LOCK=threading.Lock()
-_DB_INITIALIZED=set()
 _QC_THREADS={}
 _QC_GUARD=threading.Lock()
 def digest(p):
@@ -176,22 +171,12 @@ def safe_job(job):
  return path
 @contextlib.contextmanager
 def db():
- con=sqlite3.connect(DB,timeout=10);con.row_factory=sqlite3.Row
- con.execute("PRAGMA busy_timeout=10000")
- db_key=str(pathlib.Path(DB).resolve())
- if db_key not in _DB_INITIALIZED:
-  with _DB_INIT_LOCK:
-   if db_key not in _DB_INITIALIZED:
-    con.execute("PRAGMA journal_mode=WAL")
-    con.executescript("""
-    CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, scope TEXT NOT NULL, slot TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('preview','production')), version TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, attempt INTEGER NOT NULL DEFAULT 0, retry_stage TEXT, wake_at REAL, heartbeat REAL, deadline REAL, created REAL NOT NULL, updated REAL NOT NULL, UNIQUE(scope,slot,mode));
-    CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,at REAL NOT NULL,old_state TEXT,new_state TEXT NOT NULL,reason TEXT,artifact_sha256 TEXT);
-    """)
-    os.chmod(DB,0o600)
-    _DB_INITIALIZED.add(db_key)
- try:yield con;con.commit()
- except:con.rollback();raise
- finally:con.close()
+ uri=pathlib.Path(DB).absolute().as_uri()+"?mode=rw"
+ with contextlib.closing(sqlite3.connect(uri,uri=True,timeout=10)) as con, con:
+  con.row_factory=sqlite3.Row
+  con.execute("SELECT id,scope,slot,mode,version,state,reason,attempt,retry_stage,wake_at,heartbeat,deadline,created,updated FROM jobs LIMIT 0")
+  con.execute("SELECT seq,job,at,old_state,new_state,reason,artifact_sha256 FROM events LIMIT 0")
+  yield con
 def row(con,job):
  r=con.execute("SELECT * FROM jobs WHERE id=?",(job,)).fetchone()
  if not r:raise ValueError("JOB_NOT_FOUND")
@@ -258,18 +243,25 @@ def replan(job,stage,reason):
  except OSError:pass
  if attempt>PLAN_ATTEMPT_LIMIT:return move(job,"BLOCKED_QC","ESCALATED_AFTER_"+str(PLAN_ATTEMPT_LIMIT)+"_ATTEMPTS:"+reason,source=stage)
  return move(job,"WAITING_EDIT_PLAN",reason,source=stage)
+def require_production_access(scope):
+ import publisher_bridge
+ if not publisher_bridge.production_enabled(scope):raise ValueError("PRODUCTION_GATE_CLOSED")
 def init(scope,slot,mode="preview"):
  if mode not in ("preview","production") or len(scope)!=64 or not re.fullmatch("[0-9a-f]+",scope):raise ValueError("BAD_SCOPE")
- job="htg-"+hashlib.sha256((scope+"|"+slot+"|"+mode).encode()).hexdigest()[:32];p=safe_job(job);p.mkdir(mode=0o700,exist_ok=True)
+ if mode=="production":require_production_access(scope)
+ job="htg-"+hashlib.sha256((scope+"|"+slot+"|"+mode).encode()).hexdigest()[:32]
  with db() as con:
   con.execute("BEGIN IMMEDIATE");t=now()
+  safe_job(job).mkdir(mode=0o700,exist_ok=True)
   c=con.execute("INSERT OR IGNORE INTO jobs(id,scope,slot,mode,version,state,created,updated) VALUES(?,?,?,?,?,'QUEUED',?,?)",(job,scope,slot,mode,VERSION,t,t))
   if c.rowcount:con.execute("INSERT INTO events(job,at,new_state) VALUES(?,?,'QUEUED')",(job,t))
   return row(con,job)
+class LeaseLost(RuntimeError):pass
+
 def heartbeat(job,stage):
  with db() as con:
-  c=con.execute("UPDATE jobs SET heartbeat=?,updated=? WHERE id=? AND state=?",(now(),now(),job,stage))
-  if c.rowcount!=1:raise RuntimeError("LEASE_LOST")
+  t=now();c=con.execute("UPDATE jobs SET heartbeat=?,updated=? WHERE id=? AND state=?",(t,t,job,stage))
+  if c.rowcount!=1:raise LeaseLost("LEASE_LOST")
 def retry(job,stage,reason):
  with db() as con:
   con.execute("BEGIN IMMEDIATE");r=row(con,job)
@@ -295,21 +287,28 @@ def job_lock(job):
   yield f
 def call(job,stage,args,lock,log,extra_env=None):
  deadline=now()+TIMEOUT[stage]
+ heartbeat(job,stage)
  with log.open("ab") as f:
   proc=subprocess.Popen(args,stdout=f,stderr=f,stdin=subprocess.DEVNULL,start_new_session=True,pass_fds=(lock.fileno(),),env={**os.environ,**(extra_env or {})})
   try:
    while proc.poll() is None:
     heartbeat(job,stage)
-    if now()>=deadline:
-     os.killpg(proc.pid,signal.SIGTERM)
-     try:proc.wait(timeout=15)
-     except subprocess.TimeoutExpired:os.killpg(proc.pid,signal.SIGKILL);proc.wait()
-     raise TimeoutError(stage)
+    if now()>=deadline:raise TimeoutError(stage)
     time.sleep(5)
    if proc.returncode:raise RuntimeError("WORKER_EXIT_"+str(proc.returncode))
   except BaseException:
-   if proc.poll() is None:os.killpg(proc.pid,signal.SIGTERM);proc.wait()
+   if proc.poll() is None:
+    try:os.killpg(proc.pid,signal.SIGTERM)
+    except ProcessLookupError:pass
+    try:proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+     try:os.killpg(proc.pid,signal.SIGKILL)
+     except ProcessLookupError:pass
+     proc.wait()
    raise
+def skill_verified():
+ try:return bool(re.fullmatch(r"[0-9a-f]{64}",VERSION)) and digest(ARCHIVE)==VERSION
+ except OSError:return False
 def runtime_status():
  py=PYTHON
  deps=False
@@ -331,7 +330,7 @@ def runtime_status():
    with op.open(NARRATION_URL+"/profiles/"+a[0]["id"]+"/samples",timeout=3) as r:samples=json.load(r)
    voice=bool(samples) and engine not in ("","unknown","say","macos-say","espeak","system")
  except Exception:pass
- return dict(ffmpeg=bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),python_deps=deps,asr_model=model,approved_narration_profile=voice,skill_verified=digest(ARCHIVE)==VERSION)
+ return dict(ffmpeg=bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),python_deps=deps,asr_model=model,approved_narration_profile=voice,skill_verified=skill_verified())
 def voice_granted(scope):
  try:
   import scope_registry
@@ -429,46 +428,23 @@ def _parse_ts(val):
     return v/1000.0 if v>1e12 else v
    except ValueError:return None
  return None
-def _find_worker_task_dir(job_id,r,stage,attempt=None):
- tasks=BRIDGE/"worker-v1/tasks"
- if not tasks.is_dir():return None
- p=safe_job(job_id)
- marker=p/f"worker-task-{stage}.json"
- if marker.is_file():
-  try:
-   tid=str(read(marker).get("taskId") or "")
-   if re.fullmatch(r"[0-9a-f]{64}",tid) and (tasks/tid/"request.json").is_file():
-    return tasks/tid
-  except (OSError,ValueError,TypeError):pass
- if attempt is not None:
-  try:
-   wd=_worker_dispatch_module()
-   rev=wd.release_revision(BRIDGE,RUNTIME)
-   src=p/"production_package.json";adm=p/"admission.json"
-   plan=(p/"edit_plan.json") if stage=="RENDERING" else None
-   if src.is_file() and adm.is_file() and (plan is None or plan.is_file()):
-    expires=float(r["deadline"] or 0)
-    ident=json.dumps([job_id,r["scope"],stage,attempt,expires,rev,digest(src),digest(adm),digest(plan) if plan else None])
-    tid=hashlib.sha256(ident.encode()).hexdigest()
-    if (tasks/tid/"request.json").is_file():
-     return tasks/tid
-  except Exception:pass
- best=None;best_mtime=-1.0
+def _render_attempt(p,attempt):
+ # An earlier attempt can still own this index after a replan resets the counter.
+ while (p/f"final-{attempt}.mp4").exists() or (p/f"render-{attempt}").exists():attempt+=1
+ return attempt
+def _find_worker_task_dir(job_id,r,stage,attempt):
+ if r["deadline"] is None:return None
  try:
-  for d in tasks.iterdir():
-   if not d.is_dir() or d.is_symlink() or (d/"consumed").exists():continue
-   req_file=d/"request.json"
-   if not req_file.is_file():continue
-   try:
-    desc=read(req_file)
-    if desc.get("scope")!=r["scope"] or desc.get("stage")!=stage:continue
-    if r.get("deadline") is not None and desc.get("deadline") is not None:
-     if abs(float(desc["deadline"])-float(r["deadline"]))>2.0:continue
-    mtime=req_file.stat().st_mtime
-    if mtime>best_mtime:best=d;best_mtime=mtime
-   except (OSError,ValueError,TypeError):continue
- except OSError:return None
- return best
+  wd=_worker_dispatch_module();p=safe_job(job_id)
+  rev=wd.release_revision(BRIDGE,RUNTIME)
+  src=wd.checked_file(p/"production_package.json");adm=wd.checked_file(p/"admission.json")
+  plan=wd.checked_file(p/"edit_plan.json") if stage=="RENDERING" else None
+  tid=wd.compute_task_id(job_id,r["scope"],stage,attempt,r["deadline"],rev,digest(src),digest(adm),digest(plan) if plan else None)
+  task_dir=BRIDGE/"worker-v1/tasks"/tid
+  req=task_dir/"request.json"
+  if not task_dir.is_symlink() and not req.is_symlink() and req.is_file():return task_dir
+ except (OSError,ValueError,RuntimeError,KeyError,TypeError):return None
+ return None
 def _check_worker_lease(task_dir,now_ts=None):
  t=now() if now_ts is None else now_ts
  if (task_dir/"result.json").is_file():return "RESULT_READY",None
@@ -499,15 +475,13 @@ def _archive_rejected_candidate(p):
    stamp=datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
    os.replace(cand,p/f"candidate-package-rejected-{stamp}.json")
   except OSError:pass
-def _record_worker_task_marker(p,stage,td):
- if td is None:return
- try:jsonwrite(p/f"worker-task-{stage}.json",{"taskId":td.name,"stage":stage,"at":now()})
- except OSError:pass
 def execute(job):
  """Dispatch only real admitted files. No synthetic success, fallback or upload."""
  with job_lock(job) as lock:
   r=state(job);p=safe_job(job);stage=r["state"]
-  if r["version"]!=VERSION:raise RuntimeError("SKILL_VERSION_MISMATCH")
+  if stage not in RUNNABLE_STATES:return r
+  if r["mode"]=="production":require_production_access(r["scope"])
+  if r["version"]!=VERSION or not skill_verified():raise RuntimeError("SKILL_VERSION_MISMATCH")
   if stage=="QUEUED":
    # QUEUED -> RESEARCHING là bước đầu duy nhất hợp lệ trong TRANSITIONS. Người gọi
    # (bridge_worker) vốn tự đẩy, còn bộ điều hành thì không; worker tự nhận để cả hai
@@ -526,6 +500,7 @@ def execute(job):
    if (p/"candidate-package.json").is_file() and not (p/"admission.json").is_file():
     import asset_admission
     try:asset_admission.admit(job)
+    except sqlite3.Error:raise
     except asset_admission.RightsBlocked as e:
      _archive_rejected_candidate(p)
      return move(job,"BLOCKED_RIGHTS",str(e),source=stage)
@@ -541,8 +516,6 @@ def execute(job):
      return retry(job,stage,"MISSING_PACKAGE_DEADLINE") if r["deadline"] and now()>r["deadline"] else r
     return move(job,"BLOCKED_ASSET",(str(e) or "INVALID_ASSET_REGISTRY")[:300],source=stage)
    r=move(job,"ASSET_READY",artifact=proof,source=stage,reset_attempt=True);stage=r["state"]
-  if stage in ("ASSET_READY","ANALYZING"):
-   if digest(ARCHIVE)!=VERSION:return move(job,"BLOCKED_RUNTIME","SKILL_VERSION_MISMATCH",source=stage)
   if stage=="ASSET_READY":r=move(job,"ANALYZING",source=stage,reset_attempt=True);stage=r["state"]
   attempt=r["attempt"]
   try:
@@ -552,7 +525,6 @@ def execute(job):
     if not remote_dispatch(jobdir=p,job=job,scope=r["scope"],stage=stage,attempt=attempt,deadline=r["deadline"],analysis=out):
      td=_find_worker_task_dir(job,r,stage,attempt)
      if td is not None:
-      _record_worker_task_marker(p,stage,td)
       lstate,_=_check_worker_lease(td)
       if lstate=="UNAVAILABLE":return move(job,"BLOCKED_RUNTIME","WORKER_UNAVAILABLE",source=stage)
       if lstate=="DISCONNECTED":return move(job,"BLOCKED_RUNTIME","WORKER_DISCONNECTED",source=stage)
@@ -570,15 +542,11 @@ def execute(job):
     verify_bundle(job)
     a=read(p/"analysis-receipt.json");analysis=p/a["directory"]
     if digest(analysis/"analysis_manifest.json")!=a["manifest_sha256"]:raise ValueError("ANALYSIS_CHANGED")
-    attempt=r["attempt"]
-    # A replan resets the attempt counter, so an earlier failed run can still own
-    # this index: step past it instead of refusing to render.
-    while (p/("final-"+str(attempt)+".mp4")).exists() or (p/("render-"+str(attempt))).exists():attempt+=1
+    attempt=_render_attempt(p,r["attempt"])
     out=p/("final-"+str(attempt)+".mp4");work=p/("render-"+str(attempt))
     if not remote_dispatch(jobdir=p,job=job,scope=r["scope"],stage=stage,attempt=attempt,deadline=r["deadline"],analysis=analysis,output=out,work=work):
      td=_find_worker_task_dir(job,r,stage,attempt)
      if td is not None:
-      _record_worker_task_marker(p,stage,td)
       lstate,_=_check_worker_lease(td)
       if lstate=="UNAVAILABLE":return move(job,"BLOCKED_RUNTIME","WORKER_UNAVAILABLE",source=stage)
       if lstate=="DISCONNECTED":return move(job,"BLOCKED_RUNTIME","WORKER_DISCONNECTED",source=stage)
@@ -592,6 +560,7 @@ def execute(job):
     return move(job,"QC",artifact=digest(out),source=stage,reset_attempt=True)
    return r
   except TimeoutError:return retry(job,stage,"TIMEOUT")
+  except (LeaseLost,sqlite3.Error):raise
   except Exception as e:
    if _is_recoverable_runtime_error(e):
     code=str(e) if (str(e)=="WORKER_EXIT_75" or str(e).startswith("MEDIA_PROCESS_EXIT_75")) else "TEMPORARY_RUNTIME_FAILURE"
@@ -622,7 +591,9 @@ def watchdog():
     # A submitted plan is queued for execution, not a planner timeout.
     if r["state"]=="WAITING_EDIT_PLAN" and (safe_job(r["id"])/"edit_plan.json").is_file():continue
     if current["state"] in ("ANALYZING","RENDERING") and current["deadline"] is not None and current["deadline"]>=now():
-     td=_find_worker_task_dir(r["id"],current,current["state"],current.get("attempt"))
+     attempt=current["attempt"]
+     if current["state"]=="RENDERING":attempt=_render_attempt(safe_job(r["id"]),attempt)
+     td=_find_worker_task_dir(r["id"],current,current["state"],attempt)
      if td is not None:
       lstate,_=_check_worker_lease(td)
       if lstate in ("UNCLAIMED_GRACE","RESULT_READY"):continue
@@ -635,7 +606,8 @@ def watchdog():
     if current["deadline"] is None or (current["deadline"]>=now() and not (r["state"] in ("ANALYZING","RENDERING") and (current["heartbeat"] or 0)<now()-90)):continue
     if r["state"] in ("RESEARCHING","ANALYZING","WAITING_EDIT_PLAN","RENDERING","UPLOADING"):retry(r["id"],r["state"],"DEADLINE_EXPIRED")
     elif r["state"]=="QC":move(r["id"],"BLOCKED_TIMEOUT","QC_DEADLINE",source="QC")
-  except (BlockingIOError,ValueError):continue
+  except (BlockingIOError,ValueError,LeaseLost):continue
+  except sqlite3.Error:raise
   except Exception as e:
    print("WATCHDOG_JOB_ERROR",r["id"],type(e).__name__,flush=True)
    continue
@@ -655,34 +627,47 @@ def tick():
   rows=[dict(x) for x in con.execute("SELECT id,state,wake_at FROM jobs WHERE state IN (%s) ORDER BY created"%marks,RUNNABLE_STATES)]
  for r in rows:
   if r["state"]=="RETRY_WAIT" and (r["wake_at"] or 0)>now():continue
-  if r["state"]=="QC":
-   with _QC_GUARD:
-    existing=_QC_THREADS.get(r["id"])
-    if existing is not None and existing.is_alive():continue
-    t=threading.Thread(target=_run_qc_async,args=(r["id"],),name=f"htg-qc-{r['id'][:12]}",daemon=True)
-    _QC_THREADS[r["id"]]=t
-    t.start()
-   continue
-  try:execute(r["id"])
-  except BlockingIOError:continue
+  try:
+   if r["state"]=="QC":
+    with _QC_GUARD:
+     existing=_QC_THREADS.get(r["id"])
+     if existing is not None and existing.is_alive():continue
+     t=threading.Thread(target=_run_qc_async,args=(r["id"],),name=f"htg-qc-{r['id'][:12]}",daemon=True)
+     t.start()
+     _QC_THREADS[r["id"]]=t
+   else:execute(r["id"])
+  except (BlockingIOError,LeaseLost):continue
+  except sqlite3.Error:raise
   except Exception as e:
    print("WORKER_ERROR",r["id"],type(e).__name__,flush=True)
+def _control_tick(bridge_tick):
+ errors=[]
+ for phase,action in (("WATCHDOG",watchdog),("BRIDGE",bridge_tick)):
+  try:action()
+  except Exception as e:
+   errors.append(phase)
+   print("CONTROL_"+phase+"_ERROR",type(e).__name__,flush=True)
+   if isinstance(e,sqlite3.Error):break
+ try:
+  jsonwrite(ROOT/"worker-heartbeat.json",{"at":now(),"version":VERSION,"status":"DEGRADED" if errors else "ONLINE","control_errors":errors})
+ except OSError as e:
+  print("HEARTBEAT_WRITE_ERROR",type(e).__name__,flush=True)
 def loop():
  # Control-plane remains responsive for other tenants during a long render.
  import bridge_worker
+ import publisher_bridge
+ tenant=publisher_bridge._tenant_access()
+ if tenant.native_scoped_access():
+  def refresh_native_access():
+   _,_,sync=publisher_bridge._duy_imports()
+   while True:
+    try:sync.sync_native_desktop(BRIDGE)
+    except Exception as e:print("NATIVE_DESKTOP_SYNC_FAILED",type(e).__name__,flush=True)
+    time.sleep(15)
+  threading.Thread(target=refresh_native_access,name="htg-native-grants",daemon=True).start()
  def control():
   while True:
-   errors=[]
-   for phase, action in (("BRIDGE",bridge_worker.tick),("WATCHDOG",watchdog)):
-    try:action()
-    except Exception as e:
-     errors.append(phase)
-     import traceback;traceback.print_exc()
-     print("CONTROL_"+phase+"_ERROR",type(e).__name__,flush=True)
-   try:
-    jsonwrite(ROOT/"worker-heartbeat.json",{"at":now(),"version":VERSION,"status":"DEGRADED" if errors else "ONLINE","control_errors":errors})
-   except Exception as e:
-    print("HEARTBEAT_WRITE_ERROR",type(e).__name__,flush=True)
+   _control_tick(bridge_worker.tick)
    time.sleep(5)
  thread=threading.Thread(target=control,name="htg-control",daemon=True);thread.start()
  while True:
@@ -878,6 +863,9 @@ def summary(scope=None):
   if duy_stage is not None:item["duy_stage"]=duy_stage
   if duy_upload is not None:item["duy_upload"]=duy_upload
   if release_status is not None:item["release_status"]=release_status
+  if r["mode"]=="production" and r["state"]=="READY_FOR_PUBLISH":
+   import publisher_bridge
+   item["internal_schedule_verified"]=publisher_bridge.internal_schedule_verified(r)
   out.append(item)
  return out
 def main():

@@ -75,6 +75,7 @@ export function clampCatalogThinkingLevel(
 export const MODEL_SUBSCRIPTION_NAMES = ["ChatGPT", "Claude"] as const;
 
 export const POPULAR_MODEL_PROVIDER_IDS = [
+  "ai-gateway",
   "openai-codex",
   "anthropic",
   "openai",

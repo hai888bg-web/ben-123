@@ -1,4 +1,4 @@
-// What a person can do in Rakazo, and where each client has it. Areas and entries run in the order a
+// What a person can do in HT-Group, and where each client has it. Areas and entries run in the order a
 // daily user meets them. Places are ids, never labels:
 //   web: a route from App.tsx, `settings:<section>`, `overlay:<kind>`, `panel:<right panel>`, or a
 //        file under apps/web/src for something no route or section names.

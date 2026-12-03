@@ -6,7 +6,7 @@ import {
   contentSecurityPolicyFor,
 } from "@rakazo/contracts/content-security-policy";
 
-const PASSTHROUGH_PATHS = ["/api", "/rpc", "/novnc"];
+const PASSTHROUGH_PATHS = ["/api", "/rpc", "/novnc", "/duy-youtube"];
 
 const CONTENT_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",

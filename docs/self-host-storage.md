@@ -29,7 +29,7 @@ need no shared directory.
 
 ## Content encryption
 
-Rakazo encrypts chat messages, thread events, compacted history summaries, memory documents and
+HT-Group encrypts chat messages, thread events, compacted history summaries, memory documents and
 their revisions, and uploaded or generated files before they reach PostgreSQL or `DATA_DIR`.
 Names, ids, timestamps and other metadata stay readable. Credentials are always encrypted,
 whatever this setting says. Details and the threat model are in

@@ -139,6 +139,12 @@ describePostgres("user devices (PostgreSQL)", () => {
           tokenHash: hashUserDeviceToken(createUserDeviceToken()),
           createdAt,
         },
+        select: {
+          id: true,
+          userId: true,
+          name: true,
+          platform: true,
+        },
       });
     const laptop = await pair("Laptop", new Date(Date.now() - 2000));
     const desk = await pair("Desk PC", new Date(Date.now() - 1000));

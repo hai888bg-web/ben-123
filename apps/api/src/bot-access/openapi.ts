@@ -72,7 +72,7 @@ const taskId = {
 export const PUBLIC_API_OPENAPI = {
   openapi: "3.1.0",
   info: {
-    title: "Rakazo API",
+    title: "HT-Group API",
     version: "1",
     description:
       "Hand work to your bots from scripts and other agents. An API key acts as you: it can use the bots you can use. Each key may make 60 requests a minute.",

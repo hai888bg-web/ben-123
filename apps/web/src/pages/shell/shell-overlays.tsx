@@ -5,6 +5,7 @@ import type { RefObject } from "react";
 import { lazyOverlay } from "../../components/ErrorBoundary";
 import { setLabs } from "../../lib/bootstrap";
 import { invalidateVoiceConsent } from "../../lib/calls/voice-consent";
+import { IS_ADMIN_EDITION } from "../../lib/enterprise/edition";
 import type { SpaceQueries } from "../../lib/query/query";
 import { queryClient } from "../../lib/query/query";
 import type { createSpaceRpc, RpcClient } from "../../lib/query/rpc";
@@ -71,7 +72,7 @@ export function AppOverlays({
           }
         />
       ) : null}
-      {overlay?.kind === "skills" ? (
+      {IS_ADMIN_EDITION && overlay?.kind === "skills" ? (
         <SkillsDialog onClose={() => setOverlay(null)} onOpenTemplates={openTemplates} />
       ) : null}
       {overlay?.kind === "templates" ? (

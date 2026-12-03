@@ -17,9 +17,12 @@ import { uncertainEffectResult } from "../../approvals/approval-effect.js";
 import { updateChildBot } from "../../bots/child-bot-settings.js";
 import { archiveSpawnedBot, spawnBot } from "../../bots/child-bots.js";
 import {
+  ENTERPRISE_RESTRICTION_REFUSAL,
+  isEnterpriseConductorBot,
   listDefaultVoices,
   prepareOwnBotSettings,
   readOwnBotSettings,
+  resolveEnterpriseRunRestriction,
 } from "../../bots/own-bot-settings.js";
 import {
   argumentGiven,
@@ -151,9 +154,24 @@ async function commitOwnInstructions(
   return { ok: true };
 }
 
+async function isEnterpriseRestrictedFleetRun(ctx: RunContext): Promise<boolean> {
+  const restriction = await resolveEnterpriseRunRestriction(ctx.deps?.prisma, {
+    userId: ctx.run?.userId,
+    spaceId: ctx.run?.spaceId,
+    botId: ctx.bot?.id,
+    explicitRestricted:
+      (ctx.bot as { enterpriseRestricted?: boolean } | undefined)?.enterpriseRestricted ??
+      (ctx.fleetRun as { enterpriseRestricted?: boolean } | undefined)?.enterpriseRestricted,
+  });
+  return restriction.restricted;
+}
+
 /** This bot's own settings, Spaces and the bots this bot manages. */
 export const fleetTools: ToolHandlers = {
   async create_space(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps, run, bot } = ctx;
     const { args } = call;
     try {
@@ -188,6 +206,9 @@ export const fleetTools: ToolHandlers = {
     }
   },
   async spawn_bot(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps, run, runId, bot, thread } = ctx;
     const { name, args, effectKey } = call;
     const computerModeArg = args.computer_mode;
@@ -241,43 +262,95 @@ export const fleetTools: ToolHandlers = {
     return spawned;
   },
   async list_fleet(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      const { deps, run, bot } = ctx;
+      if (
+        !isEnterpriseConductorBot({
+          botId: bot.id,
+          userId: run.userId,
+          botOwnerId: bot.userId,
+        }) ||
+        argumentGiven(call.args.bot_id)
+      ) {
+        return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+      }
+      // Deliberately do not use listFleet's detailed path: it can return private instructions.
+      const rows = await deps.prisma.bot.findMany({
+        where: { spaceId: run.spaceId, userId: run.userId, archivedAt: null },
+        select: { id: true, name: true, description: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: 201,
+      });
+      return call.finish({
+        bots: rows.slice(0, 200).map((row) => ({
+          id: row.id,
+          name: row.name,
+          description: row.description.slice(0, 500),
+        })),
+        groups: [],
+        sections: [],
+        archived: [],
+        hasMore: rows.length > 200,
+      });
+    }
     const { deps } = ctx;
     const { args } = call;
     return call.finish(await listFleet(await fleetPrepareDeps(deps, ctx.run), ctx.fleetRun, args));
   },
   async organize_bot(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps } = ctx;
     const { args } = call;
     return call.finish(await organizeBot({ ...deps, runSecrets: ctx.secrets }, ctx.fleetRun, args));
   },
   // Replay hands these the canonical request stored with the approved effect.
   async create_group(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps } = ctx;
     const { args } = call;
     return call.finish(await createFleetGroup(deps, ctx.fleetRun, args));
   },
   async update_group(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps } = ctx;
     const { args } = call;
     return call.finish(await updateFleetGroup(deps, ctx.fleetRun, args));
   },
   async set_child_instructions(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps } = ctx;
     const { args } = call;
     return call.finish(await setChildInstructions(deps, ctx.fleetRun, args));
   },
   async set_child_bot_model(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps, run } = ctx;
     const { args } = call;
     const modelDeps = { ...(await fleetPrepareDeps(deps, run)), events: deps.events };
     return call.finish(await setChildBotModel(modelDeps, ctx.fleetRun, args));
   },
   async create_child_routine(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps } = ctx;
     const { args } = call;
     return call.finish(await createChildRoutine(deps, ctx.fleetRun, args));
   },
   async update_bot(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
     const { deps, run, bot, thread, context } = ctx;
     const { args } = call;
     if (argumentGiven(args.bot_id)) {
@@ -448,5 +521,10 @@ export const fleetTools: ToolHandlers = {
       ...(argumentGiven(instructions) ? { instructions: "updated" } : {}),
     });
   },
-  archive_bot: archiveBot,
+  async archive_bot(ctx, call) {
+    if (await isEnterpriseRestrictedFleetRun(ctx)) {
+      return call.finish({ error: ENTERPRISE_RESTRICTION_REFUSAL });
+    }
+    return archiveBot(ctx, call);
+  },
 };

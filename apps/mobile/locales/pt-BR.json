@@ -1,11 +1,11 @@
 {
   "ios": {
-    "NSCameraUsageDescription": "O Rakazo usa a câmera para que você possa anexar fotos a uma mensagem para um bot.",
-    "NSPhotoLibraryUsageDescription": "O Rakazo usa sua fototeca para que você possa anexar imagens a uma mensagem para um bot.",
-    "NSPhotoLibraryAddUsageDescription": "O Rakazo salva na sua fototeca as fotos e os vídeos que você baixa dos Artefatos.",
-    "NSLocalNetworkUsageDescription": "O Rakazo se conecta a um servidor Rakazo auto-hospedado na sua rede local.",
-    "NSMicrophoneUsageDescription": "O Rakazo usa o microfone para chamadas de voz com seus bots.",
-    "NSSpeechRecognitionUsageDescription": "O Rakazo transforma sua fala em mensagens durante as chamadas de voz.",
-    "NSFaceIDUsageDescription": "Permita que o Rakazo use o Face ID."
+    "NSCameraUsageDescription": "O HT-Group usa a câmera para que você possa anexar fotos a uma mensagem para um bot.",
+    "NSPhotoLibraryUsageDescription": "O HT-Group usa sua fototeca para que você possa anexar imagens a uma mensagem para um bot.",
+    "NSPhotoLibraryAddUsageDescription": "O HT-Group salva na sua fototeca as fotos e os vídeos que você baixa dos Artefatos.",
+    "NSLocalNetworkUsageDescription": "O HT-Group se conecta a um servidor HT-Group auto-hospedado na sua rede local.",
+    "NSMicrophoneUsageDescription": "O HT-Group usa o microfone para chamadas de voz com seus bots.",
+    "NSSpeechRecognitionUsageDescription": "O HT-Group transforma sua fala em mensagens durante as chamadas de voz.",
+    "NSFaceIDUsageDescription": "Permita que o HT-Group use o Face ID."
   }
 }

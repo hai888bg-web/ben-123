@@ -45,7 +45,7 @@ export const boatComputer: ComputerProviderDefinition = {
       authorizeUrl: "https://boat.dev/api/boat/oauth2/authorize",
       tokenUrl: "https://boat.dev/api/boat/oauth2/token",
       revokeUrl: "https://boat.dev/api/boat/oauth2/revoke",
-      // Deleting is limited to sandboxes Rakazo created; nothing else in the account is touched.
+      // Deleting is limited to sandboxes HT-Group created; nothing else in the account is touched.
       scopes: [
         "sandbox.read",
         "sandbox.create",

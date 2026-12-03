@@ -172,6 +172,8 @@ describe("operator-added origins", () => {
     const extended = appContentSecurityPolicy({ scriptSrc: ["https://static.example.com"] });
     expect(contentSecurityPolicyFor("/", extended)).toBe(extended);
     expect(contentSecurityPolicyFor("/rpc/me", extended)).toBeNull();
+    expect(contentSecurityPolicyFor("/duy-youtube/", extended)).toBeNull();
+    expect(contentSecurityPolicyFor("/duy-youtube/app.js", extended)).toBeNull();
     expect(contentSecurityPolicyFor(HTML_VIEWER_PATH, extended)).toBe("frame-ancestors 'self'");
   });
 });

@@ -38,6 +38,9 @@ const EXISTING = new Set([
   "OauthRefreshToken.requestedUserInfoClaims",
   "OauthAccessToken.requestedUserInfoClaims",
   "OauthConsent.requestedUserInfoClaims",
+  // Short-lived per-task lease for disconnected Employee Worker processes over HTTP polling.
+  "HtgWorkerLease.leaseId",
+  "HtgWorkerLease.leaseUntil",
 ]);
 
 const LEASE_LIKE = /(?<!re)lease|claim|attempt|fence|lockedAt/i;

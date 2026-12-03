@@ -1,14 +1,17 @@
 import { t } from "@lingui/core/macro";
 import type { CSSProperties, PointerEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import { IS_EMPLOYEE_EDITION } from "../../lib/enterprise/edition";
 import { useEventListener } from "../../lib/use-event-listener";
 import { isComposingKey } from "./shell-shortcuts";
 import { useBotsSidebarWidth } from "./sidebar/sidebar-layout";
 
-const STORAGE_KEY = "rakazo:right-panel-width";
+const STORAGE_KEY = IS_EMPLOYEE_EDITION
+  ? "rakazo:right-panel-width:employee-balanced"
+  : "rakazo:right-panel-width";
 const MIN_WIDTH = 320;
-const DEFAULT_WIDTH = 384;
-const ABSOLUTE_MAX = 1000;
+const DEFAULT_WIDTH = IS_EMPLOYEE_EDITION ? 336 : 384;
+const ABSOLUTE_MAX = IS_EMPLOYEE_EDITION ? 420 : 1000;
 const MIN_CHAT_WIDTH = 320;
 const MD_BREAKPOINT = 768;
 const MOBILE_PANEL_MAX_WIDTH = 384; // Matches max-w-[384px] below.

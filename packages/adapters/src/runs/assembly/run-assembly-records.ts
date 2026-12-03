@@ -2,6 +2,7 @@ import type { SemanticMemoryProvider } from "@rakazo/adapter-kit";
 import { hasLab, resolveLabs } from "@rakazo/contracts";
 import { BACKGROUND_HELPER_TRIGGER, isMessagingChannelRun, messagingChannelId } from "@rakazo/core";
 import {
+  carryOverOf,
   connectionListIn,
   effectiveMemoryScope,
   expireRunToolQuestions,
@@ -11,6 +12,11 @@ import {
   teamChatRunFromOwner,
 } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
+import {
+  ENTERPRISE_RESTRICTED_BUILTIN_TOOLS,
+  isEnterpriseConductorBot,
+  resolveEnterpriseRunRestriction,
+} from "../../bots/own-bot-settings.js";
 import { cloudAgentForActor } from "../../cloud-agents/cloud-agent-service.js";
 import { screenLeaseIdForRun } from "../../computers/computer-lifecycle.js";
 import {
@@ -47,7 +53,7 @@ import {
   loadRunCodeRedactions,
   loadRunLoginRedactions,
 } from "../../secrets/bot-secrets.js";
-import { listAgentSkillRecords } from "../../tools/skill-tools.js";
+import { grantedAgentSkillRecords, listAgentSkillRecords } from "../../tools/skill-tools.js";
 import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
 import { PausedTurnModelUnlistedError } from "../lifecycle/run-lifecycle.js";
 import {
@@ -225,7 +231,9 @@ export async function loadRunRecords(
     deps.prisma.thread.findUniqueOrThrow({
       where: { id: run.threadId },
       // Two members are enough to tell a shared Space from a personal one.
-      include: { space: { select: { memberships: { select: { id: true }, take: 2 } } } },
+      include: {
+        space: { select: { organizationId: true, memberships: { select: { id: true }, take: 2 } } },
+      },
     }),
     loadRunHistoryMessages(
       deps.prisma,
@@ -346,7 +354,85 @@ export async function loadRunRecords(
           modelChoice.modelId,
         )
       : null;
+  const enterpriseRestriction = await resolveEnterpriseRunRestriction(deps.prisma, {
+    organizationId:
+      (thread.space as { organizationId?: string | null } | null | undefined)?.organizationId ??
+      null,
+    spaceId: run.spaceId,
+    userId: run.userId,
+    botId: run.botId,
+  });
+  const conductorRosterAllowed = isEnterpriseConductorBot({
+    botId: run.botId,
+    userId: run.userId,
+    botOwnerId: bot.userId,
+  });
+  const restrictedTools = ENTERPRISE_RESTRICTED_BUILTIN_TOOLS.filter(
+    (name) => !(conductorRosterAllowed && name === "list_fleet"),
+  );
+  const effectiveBot = enterpriseRestriction.restricted
+    ? {
+        ...bot,
+        enterpriseRestricted: true as const,
+        disabledBuiltinTools: [
+          ...new Set([...(bot.disabledBuiltinTools ?? []), ...restrictedTools]),
+        ],
+      }
+    : {
+        ...bot,
+        enterpriseRestricted: false as const,
+      };
+  // A restricted run sees only the skills its own bot was granted; nothing else reaches the prompt.
+  const visibleAgentSkills = enterpriseRestriction.restricted
+    ? await grantedAgentSkillRecords(
+        deps.prisma,
+        { spaceId: run.spaceId, userId: run.userId, botId: run.botId },
+        agentSkills,
+      )
+    : agentSkills;
+  // Only unattended employee runs get a fresh automatic context; normal chats,
+  // external channels and saved in-flight turns retain their existing semantics.
+  const sessionBoundary =
+    enterpriseRestriction.restricted &&
+    !nonOwnerChatRun &&
+    !ownerComputerRoutine &&
+    !parts.saved.turnCheckpoint &&
+    run.taskId &&
+    ((run.trigger === "routine" && run.routineId) || run.trigger === "bot_message")
+      ? await bestEffort(
+          "load employee work session boundary",
+          deps.prisma.workSession.findFirst({
+            where: {
+              botId: run.botId,
+              spaceId: run.spaceId,
+              threadId: run.threadId,
+              taskId: run.taskId,
+              state: { in: ["open", "checkpointing"] },
+            },
+            orderBy: { openedAt: "desc" },
+            select: { id: true, openedAt: true, carryOver: true },
+          }),
+        )
+      : null;
+  const workSessionCarryOver = sessionBoundary
+    ? ((await bestEffort(
+        "read employee work-session checkpoint",
+        Promise.resolve().then(() => carryOverOf(sessionBoundary)),
+      )) ?? null)
+    : null;
+  const sessionMessages = sessionBoundary
+    ? messages.filter(
+        (message) =>
+          message.id === run.sourceMessageId ||
+          message.runId === run.id ||
+          (message.createdAt != null && message.createdAt >= sessionBoundary.openedAt),
+      )
+    : messages;
+  const sessionThread = sessionBoundary
+    ? { ...thread, historyCompactionSummary: null, historyCompactedUpToSeq: null }
+    : thread;
   return {
+    workSessionCarryOver,
     historyReach,
     ownerComputerRoutine,
     origin,
@@ -356,9 +442,9 @@ export async function loadRunRecords(
     channelId,
     messagingChannelRun,
     unknownChannelSourceId,
-    bot,
-    thread,
-    messages,
+    bot: effectiveBot,
+    thread: sessionThread,
+    messages: sessionMessages,
     peerMessage,
     task,
     storedConnections,
@@ -366,7 +452,7 @@ export async function loadRunRecords(
     settings,
     configuredMemory,
     savedSkills,
-    agentSkills,
+    agentSkills: visibleAgentSkills,
     nonOwnerChatRun,
     replaysToolHistory,
     ticketBoardEnabled,
@@ -374,6 +460,8 @@ export async function loadRunRecords(
     agentEnvironmentInstruction,
     modelChoice,
     overrideCredential,
+    enterpriseRestricted: enterpriseRestriction.restricted,
+    enterpriseRestriction,
   };
 }
 

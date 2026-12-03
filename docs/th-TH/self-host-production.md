@@ -2,9 +2,9 @@
 
 [English](../self-host-production.md) | ไทย
 
-รัน Rakazo บนเซิร์ฟเวอร์สาธารณะ พร้อม HTTPS อัตโนมัติ โฮสต์ที่ผ่านการ hardening และ deploy แบบไม่มี downtime
+รัน HT-Group บนเซิร์ฟเวอร์สาธารณะ พร้อม HTTPS อัตโนมัติ โฮสต์ที่ผ่านการ hardening และ deploy แบบไม่มี downtime
 
-สำหรับเซิร์ฟเวอร์ส่วนตัว [ตัวติดตั้งบรรทัดเดียว](./self-host.md#published-images-ไม่ต้อง-checkout) บน VPS ใดก็ได้ที่มี RAM 4 GB หรือ [Railway template](../../infra/railway/README.md) ก็เพียงพอ เมื่อสร้างบัญชีของคุณบนโฮสต์สาธารณะแล้ว ให้ตั้ง `SIGNUPS_ENABLED=false` ([บัญชี](./self-host-accounts.md)) เพื่อไม่ให้คนอื่นสมัครได้ หน้านี้ครอบคลุมการรัน Rakazo สำหรับผู้ใช้จำนวนมาก
+สำหรับเซิร์ฟเวอร์ส่วนตัว [ตัวติดตั้งบรรทัดเดียว](./self-host.md#published-images-ไม่ต้อง-checkout) บน VPS ใดก็ได้ที่มี RAM 4 GB หรือ [Railway template](../../infra/railway/README.md) ก็เพียงพอ เมื่อสร้างบัญชีของคุณบนโฮสต์สาธารณะแล้ว ให้ตั้ง `SIGNUPS_ENABLED=false` ([บัญชี](./self-host-accounts.md)) เพื่อไม่ให้คนอื่นสมัครได้ หน้านี้ครอบคลุมการรัน HT-Group สำหรับผู้ใช้จำนวนมาก
 
 สำหรับคลัสเตอร์ node เดียว ดู [การติดตั้ง Kubernetes / k3s](../self-host-kubernetes.md) การวาง login gate แบบใช้ cookie ไว้หน้า deployment ใดก็ตาม ต้องใช้ [screen routing ที่รู้จัก capability](../self-host-kubernetes.md#add-a-login-gate-without-breaking-the-computer) ด้วย เพราะ iframe ของหน้าจออาจไม่มี cookie ชั้นนอกแม้ผู้ใช้ลงชื่อเข้าใช้แล้ว
 

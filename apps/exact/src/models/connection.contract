@@ -310,7 +310,7 @@ component ConnectionBody
             ChoiceMenu(menuId="catalog-models", label="Model", choices=form.models, selected=modelId, pick=pickModel,
               testId="catalog-model")
           if form.signInMissing
-            text "This subscription sign-in is not available in Rakazo yet. Use a deployment credential or choose another provider."
+            text "This subscription sign-in is not available in HT-Group yet. Use a deployment credential or choose another provider."
               color="muted-foreground" font="-exact-subheadline" margin="0 16px" testId="sign-in-missing"
         if form.compatible or form.acceptsKey or form.routing.length > 0
           row justify-content="flex-end"

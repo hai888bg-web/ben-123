@@ -7,7 +7,7 @@ import { BotAvatar } from "./bot-avatar.js";
 beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
 afterEach(() => vi.unstubAllGlobals());
 
-it("gives another bot a fresh Rakazo avatar, so its new loops join the shared clock", () => {
+it("gives another bot a fresh HT-Group avatar, so its new loops join the shared clock", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   // Small enough to stay still, which keeps motion observers out of jsdom.

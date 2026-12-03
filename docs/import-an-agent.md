@@ -1,6 +1,6 @@
-# Import an OpenClaw, Hermes, Grok Bot, ChatGPT or Rakazo agent
+# Import an OpenClaw, Hermes, Grok Bot, ChatGPT or HT-Group agent
 
-Moving from OpenClaw, Hermes Agent, Grok Bot or another assistant such as ChatGPT or Claude? Rakazo
+Moving from OpenClaw, Hermes Agent, Grok Bot or another assistant such as ChatGPT or Claude? HT-Group
 can turn it into a new bot, with its instructions, memory and skills, next to the bots you already
 have.
 
@@ -60,12 +60,12 @@ nothing is added to its memory for them. Connected apps with a remote MCP addres
 servers you sign in to again. Chats, files on the
 Bot's computer and sign-ins stay in Grok Bot.
 
-## From Rakazo
+## From HT-Group
 
-A bot's **Export** saves its setup as a file, for instance to bring it over from another Rakazo
+A bot's **Export** saves its setup as a file, for instance to bring it over from another HT-Group
 server or account:
 
-1. Pick **Rakazo** and choose **Choose bot exports** for one or more export files (up to 16 MiB each).
+1. Pick **HT-Group** and choose **Choose bot exports** for one or more export files (up to 16 MiB each).
 2. One export opens its review. Several are listed, all ticked, as for Grok Bot: choose
    **Import**, or open one with its arrow to review it first. A chosen file that holds no export
    is listed with why, and the others still import. The list stays open until every bot in it
@@ -98,15 +98,15 @@ Before anything is created, you name the bot and see what the import found, one 
 item. Everything is ticked to start with; open a row to read its items and untick what you do
 not want:
 
-| Item                                         | Becomes                                                                  |
-| -------------------------------------------- | ------------------------------------------------------------------------ |
-| Instructions (`SOUL.md`, `AGENTS.md`, …)     | The new bot's instructions                                               |
-| Memory (`MEMORY.md`, `USER.md`, daily notes) | The bot's memory, or memory shared by all your bots                      |
-| Skills                                       | Skills in the library all your bots share                                |
-| Model                                        | The bot's model, when you have that provider connected or import its key |
-| MCP servers                                  | MCP servers the bot asks before using                                    |
-| Scheduled jobs, Grok Bot and Rakazo routines | Routines, paused until you turn them on                                  |
-| API keys                                     | Model connections, only when you tick **Include API keys**               |
+| Item                                           | Becomes                                                                  |
+| ---------------------------------------------- | ------------------------------------------------------------------------ |
+| Instructions (`SOUL.md`, `AGENTS.md`, …)       | The new bot's instructions                                               |
+| Memory (`MEMORY.md`, `USER.md`, daily notes)   | The bot's memory, or memory shared by all your bots                      |
+| Skills                                         | Skills in the library all your bots share                                |
+| Model                                          | The bot's model, when you have that provider connected or import its key |
+| MCP servers                                    | MCP servers the bot asks before using                                    |
+| Scheduled jobs, Grok Bot and HT-Group routines | Routines, paused until you turn them on                                  |
+| API keys                                       | Model connections, only when you tick **Include API keys**               |
 
 Routines arrive paused, and the bot asks before it uses an MCP server. A skill that carries
 code or files, untouched defaults the old agent wrote, and text that looks like it contains a key

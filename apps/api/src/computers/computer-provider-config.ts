@@ -38,6 +38,7 @@ import { Prisma, runAsSystem, withTransactionRetry } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { requireAdmin } from "../auth/admins.js";
 import type { RouterDeps } from "../router.js";
+import { isEmployeeActor } from "../threads/thread-target.js";
 
 export interface ComputerProviderConfigDeps {
   prisma: PrismaClient;
@@ -277,6 +278,9 @@ export async function getAccountComputerSettings(
   deps: ComputerProviderConfigDeps,
   actor: Actor,
 ): Promise<ComputerProviderSettings> {
+  if (await isEmployeeActor(deps.prisma, actor)) {
+    return view("default", null, deps.env.sandboxProvider, true, false);
+  }
   const [saved, defaultProvider] = await Promise.all([
     loadSavedAccountComputerSettings(deps.prisma, deps.secrets, actor.userId),
     deploymentProvider(deps),
@@ -293,7 +297,12 @@ export async function getAccountComputerSettings(
   );
 }
 
-async function assertAccountCanChoose(deps: ComputerProviderConfigDeps) {
+async function assertAccountCanChoose(deps: ComputerProviderConfigDeps, actor: Actor) {
+  if (await isEmployeeActor(deps.prisma, actor)) {
+    throw new ORPCError("FORBIDDEN", {
+      message: "Employee accounts use the managed isolated computer runtime",
+    });
+  }
   if (!deps.env.computerSettingsEnabled || !accountCanChoose(await deploymentProvider(deps)))
     throw new ClientError("BAD_REQUEST", "This deployment cannot use account computer settings");
 }
@@ -308,7 +317,7 @@ export async function beginAccountComputerSignIn(
   actor: Actor,
   provider: string,
 ): Promise<{ url: string }> {
-  await assertAccountCanChoose(deps);
+  await assertAccountCanChoose(deps, actor);
   const client = signInClient(deps, provider);
   if (!client || !deps.env.computerSignInKey)
     throw new ClientError("BAD_REQUEST", "This provider cannot be connected by signing in");
@@ -327,7 +336,7 @@ export async function completeAccountComputerSignIn(
   actor: Actor,
   input: { state: string; code: string },
 ): Promise<ComputerProviderSettings> {
-  await assertAccountCanChoose(deps);
+  await assertAccountCanChoose(deps, actor);
   if (!deps.env.computerSignInKey)
     throw new ClientError("BAD_REQUEST", "This provider cannot be connected by signing in");
   const { provider, verifier } = readComputerSignInState(input.state, {
@@ -351,11 +360,16 @@ export async function updateAccountComputerSettings(
   actor: Actor,
   input: ComputerProviderUpdate,
 ): Promise<ComputerProviderSettings> {
+  if (await isEmployeeActor(deps.prisma, actor)) {
+    throw new ORPCError("FORBIDDEN", {
+      message: "Employee accounts use the managed isolated computer runtime",
+    });
+  }
   // Those deployments run every computer on their own provider, never one chosen in Settings,
   // and one without computers has none for an account's private computers to fall back on.
   // Going back to the default stays open, so an account can always remove its saved keys.
   if (input.provider === "default") return saveAccountConnection(deps, actor, () => null);
-  await assertAccountCanChoose(deps);
+  await assertAccountCanChoose(deps, actor);
   return saveAccountConnection(deps, actor, (previous) =>
     checkedSettings(deps, actor, input, previous, true),
   );

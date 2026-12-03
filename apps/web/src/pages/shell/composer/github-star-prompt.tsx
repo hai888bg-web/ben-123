@@ -19,6 +19,8 @@ function dismiss() {
 
 /** Counts a sent message and, after five, asks once for a GitHub star until dismissed. */
 export function recordMessageSent(): void {
+  // Star prompt hidden: never show the GitHub repository link.
+  if (true as boolean) return;
   if (shownThisSession) return;
   try {
     if (localStorage.getItem(STAR_PROMPT_DISMISSED_KEY) !== null) return;
@@ -57,7 +59,7 @@ function GitHubStarPrompt() {
     >
       <p className="flex items-center gap-2 text-body font-medium">
         <Star aria-hidden className="size-4 fill-current text-warning" strokeWidth={1.75} />
-        <Trans>Enjoying Rakazo?</Trans>
+        <Trans>Enjoying HT-Group?</Trans>
       </p>
       <div className="mt-3 flex items-center justify-end gap-2">
         <Button variant="ghost" onClick={close}>

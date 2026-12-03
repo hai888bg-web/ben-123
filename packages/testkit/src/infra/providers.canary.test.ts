@@ -265,7 +265,7 @@ describeExe("live exe.dev canary", () => {
       expect((await fetch(screen.url!, { redirect: "manual" })).status).not.toBe(200);
       expect((await fetch(screen.url!, { headers: screen.headers })).status).toBe(200);
 
-      // The workspace survives a stop because Rakazo saves it; the VM itself is deleted.
+      // The workspace survives a stop because HT-Group saves it; the VM itself is deleted.
       const workspace: { path: string; content: Uint8Array; executable?: boolean }[] = [];
       for await (const file of sandbox.exportWorkspace(computer, ctx)) {
         if ("content" in file) workspace.push(file);
