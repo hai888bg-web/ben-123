@@ -181,6 +181,36 @@ describe("OpenAICompatibleMediaGenerationProvider", () => {
     });
   });
 
+  it("edits through the same configured local image gateway, preserving reference bytes", async () => {
+    const reference = new Uint8Array([255, 216, 10, 20, 255, 217]);
+    const localAiGateway = vi.fn(async (request: LocalAiGatewayRequest) => {
+      expect(request.url).toBe("http://127.0.0.1:8317/v1/images/edits");
+      expect(request.userId).toBe("user-trang-owner");
+      expect(request.method).toBe("POST");
+      expect(request.headers.authorization).toBe("Bearer sk-local-gateway");
+      const parsed = await new Response(request.body ? new Uint8Array(request.body) : undefined, {
+        headers: { "Content-Type": request.headers["content-type"]! },
+      }).formData();
+      expect(parsed.get("model")).toBe("gpt-image-2.5");
+      const image = parsed.get("image");
+      expect(image).toBeInstanceOf(Blob);
+      expect(new Uint8Array(await (image as Blob).arrayBuffer())).toEqual(reference);
+      return new Response(JSON.stringify({ id: "req-edit-01", data: [{ b64_json: PNG_1X1 }] }));
+    });
+    const provider = new OpenAICompatibleMediaGenerationProvider({
+      baseUrl: "http://127.0.0.1:8317/v1",
+      apiKey: "sk-local-gateway",
+      imageModel: "gpt-image-2.5",
+      localAiGateway,
+    });
+    const result = await provider.editImage(
+      { prompt: "Edit the reference frame", reference, aspectRatio: "16:9" },
+      { ...context, userId: "user-trang-owner" },
+    );
+    expect(result.requestId).toBe("req-edit-01");
+    expect(localAiGateway).toHaveBeenCalledTimes(1);
+  });
+
   it("auto-discovers gpt-image-2.5 from /models when only a chat model or no image model is configured", async () => {
     expect(COMPATIBLE_DEFAULT_IMAGE_MODELS.map((entry) => entry.id)).toEqual([
       "gpt-image-2.5",

@@ -93,7 +93,7 @@ export const htgPromptFor = (job: string, state: string, mode: string): string =
   if (state === "WAITING_THUMBNAIL") {
     return (
       normal +
-      "Nếu còn WAITING_THUMBNAIL, gọi htg_job_submit action thumbnail với job_id đúng một lần. API ảnh chỉnh sửa từ khung hình video thật; không dùng tạo ảnh từ văn bản. Đọc biên nhận, kết thúc lượt; không giao Duy trước khi thumbnail được xác minh."
+      "Nếu còn WAITING_THUMBNAIL, giao Trang đúng một lần qua message_bot với job_id để Trang gọi htg_job_submit action thumbnail bằng kết nối API ảnh đã cấu hình. Sỹ chỉ điều phối và kiểm chứng biên nhận; không tự gọi API ảnh. Kết thúc lượt sau khi giao việc, không giao Duy trước READY_FOR_PUBLISH."
     );
   }
   if (state === "QC") {

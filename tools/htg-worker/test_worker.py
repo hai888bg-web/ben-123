@@ -388,6 +388,7 @@ class WorkerTest(unittest.TestCase):
                 ("POST", "/v1beta/openai/chat/completions"),
                 ("POST", "/v1/messages?beta=true"),
                 ("POST", "/v1/images/generations"),
+                ("POST", "/v1/images/edits"),
             ):
                 res = worker.validate_local_ai_request({"port": 11434, "httpMethod": method, "path": path})
                 self.assertEqual(res["path"], path)
@@ -410,6 +411,8 @@ class WorkerTest(unittest.TestCase):
                 "/v1/@evil/models",
                 "//evil.com/v1/models",
                 "/v1/messages?evil=1",
+                "/v1/images/edits?beta=true",
+                "/v1/images/edits/other",
             ):
                 with self.assertRaises(worker.LocalAiPolicyError) as ctx:
                     worker.validate_local_ai_request({"port": 8317, "httpMethod": "POST", "path": bad_path})

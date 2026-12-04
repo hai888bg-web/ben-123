@@ -236,7 +236,11 @@ class PermissionSeparationTests(unittest.TestCase):
         doc=tw.input_doc(job)
         payload={k:doc[k] for k in ("artifact_sha256","original_sha256","package_sha256")}
         payload["image_base64"]=base64.b64encode(b"\xff\xd8"+b"b"*120+b"\xff\xd9").decode()
-        self.assertEqual(tw.accept(job,scope,payload)["status"],"THUMBNAIL_READY")
+        request={"userId":self.customer_uid,"spaceId":"space-parallel","botId":f"sy-{self.customer_uid}",
+                 "runId":"test-thumb","job_id":job,"action":"thumbnail_result","operator":True,"payload":payload}
+        self.assertEqual(bw.handle(request)["status"],"DENIED")
+        self.assertFalse((jdir/"thumbnail-final.json").exists())
+        self.assertEqual(bw.handle(dict(request,botId=f"trang-{self.customer_uid}"))["status"],"THUMBNAIL_READY")
         self.assertEqual(pb.process(job,"WAITING_THUMBNAIL")["state"],"READY_FOR_PUBLISH")
         queue=w.read(jdir/"duy-queue-receipt.json")
         self.assertEqual(queue["thumbnail_sha256"],w.digest(jdir/"thumbnail-ai.jpg"))

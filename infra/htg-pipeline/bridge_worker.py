@@ -600,7 +600,7 @@ def handle(req):
  if action=="preview":
   if role!="Sỹ":return {"status":"DENIED"}
   return {"status":"CURRENT_PREVIEW","jobs":[r for r in w.summary(scope) if r["mode"]=="preview"]}
- if action in ("start","retry","warehouse","package","plan","reject"):
+ if action in ("start","retry","warehouse","package","plan","reject","thumbnail_result"):
   import publisher_bridge
   if not publisher_bridge.software_access_enabled(scope):return {"status":"LICENSE_REQUIRED"}
  if action=="warehouse":
@@ -749,7 +749,7 @@ def handle(req):
  if r["scope"]!=scope:return {"status":"DENIED"}
  p=w.safe_job(job)
  if action=="thumbnail_result":
-  if role!="Sỹ" or req.get("operator") is not True:return {"status":"DENIED"}
+  if role!="Trang" or req.get("operator") is not True:return {"status":"DENIED"}
   data=coerce_payload(req.get("payload"))
   if not isinstance(data,dict):return {"status":"INVALID_PAYLOAD"}
   try:return __import__("thumbnail_workflow").accept(job,scope,data)

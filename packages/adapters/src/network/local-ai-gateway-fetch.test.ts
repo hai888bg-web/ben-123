@@ -60,6 +60,7 @@ describe("validateLocalAiGatewayUrl", () => {
       ["http://127.0.0.1:8317/v1/messages?beta=true", "POST"],
       ["http://127.0.0.1:8317/messages?beta=true", "POST"],
       ["http://127.0.0.1:8317/v1/images/generations", "POST"],
+      ["http://127.0.0.1:8317/v1/images/edits", "POST"],
     ];
     for (const [href, method] of validCases) {
       expect(() => validateLocalAiGatewayUrl(new URL(href), method)).not.toThrow();
@@ -89,6 +90,8 @@ describe("validateLocalAiGatewayUrl", () => {
       ["http://127.0.0.1:8317/v1/@models", "GET"],
       ["http://127.0.0.1:8317/v1/models", "POST"],
       ["http://127.0.0.1:8317/v1/chat/completions", "GET"],
+      ["http://127.0.0.1:8317/v1/images/edits", "GET"],
+      ["http://127.0.0.1:8317/v1/images/edits?beta=true", "POST"],
       ["http://127.0.0.1:8317/v1/chat/completions", "DELETE"],
       ["http://127.0.0.1:8317/v1/models?beta=true", "GET"],
       ["http://127.0.0.1:8317/v1/messages?foo=1", "POST"],

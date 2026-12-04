@@ -29,8 +29,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const JOB = /^htg-[0-9a-f]{32}$/;
 const ROLES = ["Sỹ", "Trang", "Huy", "Duy"];
 const ACTIONS: Record<string, string[]> = {
-  Sỹ: ["preview", "analysis", "start", "retry", "reject", "thumbnail"],
-  Trang: ["warehouse", "package"],
+  Sỹ: ["preview", "analysis", "start", "retry", "reject"],
+  Trang: ["warehouse", "package", "thumbnail"],
   Huy: ["plan", "analysis"],
   Duy: [],
 };
@@ -103,7 +103,7 @@ export const privateHtgStatusDefinition: ConnectorTool = {
 export const privateHtgSubmitDefinition: ConnectorTool = {
   name: PRIVATE_HTG_SUBMIT_TOOL,
   description:
-    'Submit an internal HT-Group workflow request only: Sỹ start/retry a preview/allowed production slot or job, preview/current job or analysis; Trang warehouse or package; Huy analysis or edit plan. Sỹ only: thumbnail with job_id and no payload calls the configured reference-image editing API on the verified post-render frame. Sỹ only: reject an idle pre-render job (no deletion) with payload_json {"expected_job_revision":integer,"reason_code":"REVISION_MISMATCH|MISSING_EVIDENCE|INVALID_PACKAGE|OPERATOR_HOLD"}; check receipt; JOB_REJECTED is held until explicit retry. Does not approve rights, generate files, publish or bypass QC. Read the receipt using htg_job_status; pending is not success. Package payload_json from the source_catalog: {"case_id","titles":[five distinct titles],"selected_title","description","tags","hashtags","category","opener":{"file_index","anchor_seconds","hook_rationale","event_promise"},"thumbnail":{"headline","subheadline"}}. Plan payload_json from the analysis receipt: {"sources":[{"source_id","keep":[[start,end],...],"commentary","evidence_refs":["transcript:<source_id>@<line index>"]}],"outro_card":{duration,title,subtitle,footer,bullets:[{heading,detail}]}}.',
+    'Submit an internal HT-Group workflow request only: Sỹ start/retry a preview/allowed production slot or job, preview/current job or analysis; Trang warehouse or package; Huy analysis or edit plan. Trang only: thumbnail with job_id and no payload sends the verified post-render frame through the existing configured image API used by Trang, with the same connection/model selection as generate_image. Sỹ only: reject an idle pre-render job (no deletion) with payload_json {"expected_job_revision":integer,"reason_code":"REVISION_MISMATCH|MISSING_EVIDENCE|INVALID_PACKAGE|OPERATOR_HOLD"}; check receipt; JOB_REJECTED is held until explicit retry. Does not approve rights, render video, publish or bypass QC. Read the receipt using htg_job_status; pending is not success. Package payload_json from the source_catalog: {"case_id","titles":[five distinct titles],"selected_title","description","tags","hashtags","category","opener":{"file_index","anchor_seconds","hook_rationale","event_promise"},"thumbnail":{"headline","subheadline"}}. Plan payload_json from the analysis receipt: {"sources":[{"source_id","keep":[[start,end],...],"commentary","evidence_refs":["transcript:<source_id>@<line index>"]}],"outro_card":{duration,title,subtitle,footer,bullets:[{heading,detail}]}}.',
   inputSchema: {
     type: "object",
     properties: {
@@ -226,7 +226,8 @@ export const privateHtgSubmit: ToolHandler = async (ctx, call) => {
     return call.finish({ status: "INVALID_JOB" });
   }
   if (action === "thumbnail") {
-    if (role !== "Sỹ" || typeof job_id !== "string" || payload_json !== undefined) return call.finish({status:"INVALID_INPUT"});
+    if (role !== "Trang" || typeof job_id !== "string" || payload_json !== undefined)
+      return call.finish({ status: "INVALID_INPUT" });
     try {
       const { createHtgThumbnail } = await import("./htg-thumbnail.js");
       return call.finish(await createHtgThumbnail(ctx,job_id));

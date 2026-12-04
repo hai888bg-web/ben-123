@@ -100,6 +100,25 @@ describe("run-tools-private-htg", () => {
     }
   });
 
+  it("allows only Trang to reach the scoped thumbnail action", async () => {
+    const { userId, spaceId } = await setupBridge();
+    const args = { action: "thumbnail", job_id: "htg-" + "a".repeat(32) };
+    for (const botId of ["bot-sy", "bot-huy", "bot-duy"]) {
+      expect(
+        await privateHtgSubmit(
+          makeCtx({ userId, spaceId, botId }) as never,
+          makeCall(PRIVATE_HTG_SUBMIT_TOOL, args) as never,
+        ),
+      ).toEqual({ status: "INVALID_INPUT" });
+    }
+    expect(
+      await privateHtgSubmit(
+        makeCtx({ userId, spaceId, botId: "bot-trang" }) as never,
+        makeCall(PRIVATE_HTG_SUBMIT_TOOL, args) as never,
+      ),
+    ).toEqual({ status: "THUMBNAIL_NOT_WAITING" });
+  });
+
   it("documents commentary and multi-video start fields in tool definition", () => {
     expect(privateHtgSubmitDefinition.description).toContain('"commentary"');
     expect(privateHtgSubmitDefinition.description).not.toContain('"narration"');

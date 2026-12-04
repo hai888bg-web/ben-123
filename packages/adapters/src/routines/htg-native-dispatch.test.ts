@@ -59,6 +59,9 @@ describe("htg-native-dispatch", () => {
     expect(htgPromptFor(job, "RETRY_WAIT", "production")).toContain("5 lần");
     expect(htgPromptFor(job, "RESEARCHING", "production")).toContain("parallel_stock");
     expect(htgPromptFor(job, "WAITING_THUMBNAIL", "production")).toContain("action thumbnail");
+    expect(htgPromptFor(job, "WAITING_THUMBNAIL", "production")).toContain(
+      "giao Trang đúng một lần qua message_bot",
+    );
     expect(htgPromptFor(job, "READY_FOR_PUBLISH", "production")).toContain("duy_stage");
     expect(htgPromptFor(job, "READY_FOR_PUBLISH", "production")).toContain("message_bot");
     expect(htgPromptFor(job, "READY_FOR_PUBLISH", "production")).toContain("Duy");

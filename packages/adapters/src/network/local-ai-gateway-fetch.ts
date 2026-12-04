@@ -17,7 +17,7 @@ const BLOCKED_PRIVATE_ADDRESS_MESSAGE =
 const LOOPBACK_GATEWAY_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
 const ALLOWED_GATEWAY_PATH_RE =
-  /^(?:\/(?:v1|api\/v1|v1\/openai|openai\/v1|v1beta\/openai))?\/(?:models|chat\/completions|responses|messages|images\/generations)$/;
+  /^(?:\/(?:v1|api\/v1|v1\/openai|openai\/v1|v1beta\/openai))?\/(?:models|chat\/completions|responses|messages|images\/(?:generations|edits))$/;
 
 const REQUEST_HOP_BY_HOP_HEADERS = new Set([
   "connection",

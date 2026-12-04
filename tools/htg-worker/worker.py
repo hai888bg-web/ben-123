@@ -15,7 +15,7 @@ ALLOWED_LOCAL_AI_HOSTS = frozenset({"127.0.0.1", "localhost", "host.docker.inter
 
 CHUNK, LIMIT = 4 * 1024 * 1024, 8 * 1024**3
 HEX, SAFE, REQ_ID_RE = re.compile(r"[0-9a-f]{64}\Z"), re.compile(r"[A-Za-z0-9_.-]+\Z"), re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
-AI_PATH_RE = re.compile(r"^(?:/(?:v1|api/v1|v1/openai|openai/v1|v1beta/openai))?/(?:models|chat/completions|responses|messages|images/generations)(?:\?beta=true)?\Z")
+AI_PATH_RE = re.compile(r"^(?:/(?:v1|api/v1|v1/openai|openai/v1|v1beta/openai))?/(?:models|chat/completions|responses|messages(?:\?beta=true)?|images/(?:generations|edits))\Z")
 SECRET_REDACT_RE = re.compile(r"(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|sk-[A-Za-z0-9_-]{6,}|(?:x-api-key|api[_-]?key|authorization|cookie|password)[=:\s]+[A-Za-z0-9._~+/=;-]+)")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_OP_CONT, WS_OP_TEXT, WS_OP_BINARY, WS_OP_CLOSE, WS_OP_PING, WS_OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
