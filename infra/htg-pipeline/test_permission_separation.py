@@ -246,6 +246,35 @@ class PermissionSeparationTests(unittest.TestCase):
         self.assertEqual(queue["thumbnail_sha256"],w.digest(jdir/"thumbnail-ai.jpg"))
         self.assertEqual(w.digest(jdir/"production_package.json"),pkg_sha)
 
+    def test_duy_recovery_rejects_wrong_thumbnail_and_video(self):
+        folder=self.base/"staged"
+        video=b"test video bytes"
+        thumb=b"test thumbnail bytes"
+        h={"video_id":"video-fixture","account_id":"yt-1111222233334444",
+           "config_revision":3,"package_sha256":"a"*64,"manifest_sha256":"b"*64,
+           "scheduled_at":"2026-01-02T20:00:00+07:00","idempotency_key":"c"*64,
+           "artifact":{"name":"final-1.mp4","sha256":_sha(video)},
+           "thumbnail":{"thumbnail_id":"ai-fixture","file_sha256":_sha(thumb)}}
+        cfg={"account_id":h["account_id"],"config_revision":"channel-config-revision"}
+        bound=pb.bind_channel_revision(h,cfg)
+        self.assertEqual(bound["config_revision"],cfg["config_revision"])
+        self.assertEqual(bound["workflow_config_revision"],3)
+        self.assertEqual(h["config_revision"],3)
+        with self.assertRaisesRegex(ValueError,"CHANNEL_CONFIG_REVISION_REQUIRED"):
+            pb.bind_channel_revision(h,dict(cfg,account_id="other-account"))
+        _write_private(folder/"handoff.json",bound)
+        _write_private(folder/"READY",b"")
+        _write_private(folder/"final-1.mp4",video)
+        _write_private(folder/"thumbnail.jpg",thumb)
+        self.assertEqual(pb.verify_staged_handoff(folder,bound)["video_id"],h["video_id"])
+        _write_private(folder/"thumbnail.jpg",b"wrong thumbnail")
+        with self.assertRaisesRegex(ValueError,"thumbnail.jpg"):
+            pb.verify_staged_handoff(folder,bound)
+        _write_private(folder/"thumbnail.jpg",thumb)
+        _write_private(folder/"final-1.mp4",b"wrong video")
+        with self.assertRaisesRegex(ValueError,"final-1.mp4"):
+            pb.verify_staged_handoff(folder,bound)
+
     def test_production_duration_must_match_target_before_queue(self):
         scope, _ = self._register_scope(self.customer_uid, "space-duration")
         job_id = self._seed_qc_approved_job(scope, "production:duration-short")

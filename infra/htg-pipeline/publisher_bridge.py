@@ -95,6 +95,35 @@ def approval(job):
   h["thumbnail"],thumb=final_thumbnail(job,chosen,thumb)
   h["description"] += "\nThumbnail is AI-edited illustration; not an unaltered evidence frame."
  return p,r,a,h,video,manifest,thumb
+def bind_channel_revision(h,cfg):
+ """The production package revision and Duy channel config revision are different.
+ Keep the verified package revision in the handoff, while the publisher's
+ existing config_revision field binds to the selected channel configuration.
+ """
+ if not contract.parallel_edit_policy(h):return h
+ rev=cfg.get("config_revision")
+ if cfg.get("account_id")!=h.get("account_id") or not isinstance(rev,str) or not rev:
+  raise ValueError("CHANNEL_CONFIG_REVISION_REQUIRED")
+ return {**h,"workflow_config_revision":h["config_revision"],"config_revision":rev}
+
+def verify_staged_handoff(folder,h):
+ """Recover only the same video AND same thumbnail already staged for this job."""
+ if folder.is_symlink() or not folder.is_dir():raise ValueError("EXISTING_HANDOFF_CONFLICT")
+ ready=folder/"READY"
+ if ready.is_symlink() or not ready.is_file():raise ValueError("EXISTING_HANDOFF_CONFLICT")
+ existing=w.read(verified_private(folder/"handoff.json"))
+ for key in ("batch_id","ticket_id","video_id","package_sha256","manifest_sha256","account_id","scheduled_at","idempotency_key","config_revision","workflow_config_revision"):
+  if existing.get(key)!=h.get(key):raise ValueError("EXISTING_HANDOFF_CONFLICT:"+key)
+ for key in ("artifact","thumbnail"):
+  if existing.get(key)!=h.get(key):raise ValueError("EXISTING_HANDOFF_CONFLICT:"+key)
+ name=h["artifact"]["name"]
+ if not isinstance(name,str) or pathlib.Path(name).name!=name:raise ValueError("EXISTING_HANDOFF_CONFLICT:filename")
+ for name,expected in ((name,h["artifact"]["sha256"]),("thumbnail.jpg",h["thumbnail"]["file_sha256"])):
+  file=folder/name
+  if file.is_symlink() or not file.is_file() or w.digest(file)!=expected:
+   raise ValueError("EXISTING_HANDOFF_CONFLICT:"+name)
+ return existing
+
 def _tenant_state_for(uid,owners,registry,tenant):
  state=tenant.state_for(uid,owners)
  if uid not in owners and state.resolve()==registry.STATE.resolve():
@@ -288,8 +317,13 @@ def internal_schedule_verified(row):
   if "|" in row["slot"]:
    when,expected_account=row["slot"].split("|",1)
    if expected_account!=account or dt.datetime.fromisoformat(when)!=dt.datetime.fromisoformat(slot_at):return False
-  receipt=w.read(w.safe_job(row["id"])/"verified-qc-receipt.json")
-  return bool(receipt.get("artifact_sha256")) and receipt["artifact_sha256"]==meta.get("artifact_sha256")
+  p=w.safe_job(row["id"])
+  receipt=w.read(p/"verified-qc-receipt.json")
+  if not receipt.get("artifact_sha256") or receipt["artifact_sha256"]!=meta.get("artifact_sha256"):return False
+  if contract.parallel_edit_policy(w.read(p/"production_package.json")):
+   chosen,_=final_thumbnail(row["id"],None,None)
+   if chosen["file_sha256"]!=meta.get("thumbnail_sha256") or chosen["thumbnail_id"]!=meta.get("thumbnail_id"):return False
+  return True
  except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False
 
 MANUAL_DONE={"UPLOADED_UNLISTED","PUBLISHED","MISSED"}
@@ -522,7 +556,7 @@ def enqueue_verified_video(job,r,p,rec,a):
      previous=json.loads(row[2])
      if previous.get("tenant_id")!=uid or previous.get("scope")!=r["scope"] or previous.get("job_id")!=job or previous.get("youtube_upload_called") is not False or previous.get("youtube_publish_called") is not False:
       raise ValueError("UNSAFE_INTERNAL_SCHEDULE_REFRESH")
-     if previous.get("artifact_sha256")!=rec["sha256"]:
+     if (previous.get("artifact_sha256")!=rec["sha256"] or previous.get("thumbnail_sha256")!=chosen.get("file_sha256") or previous.get("thumbnail_id")!=chosen.get("thumbnail_id")):
       previous.update(title=str(meta.get("selected_title") or ""),description=description,
        thumbnail_id=chosen.get("thumbnail_id"),thumbnail_sha256=chosen.get("file_sha256"),
        artifact_sha256=rec["sha256"],qc_schema_version=a.get("schema_version"))
@@ -712,11 +746,13 @@ def process(job,stage):
    if not youtube_publish_enabled(r["scope"],account):
     return w.retry(job,stage,"DUY_DISPATCHER_UNAVAILABLE")
    state=_tenant_state_for(uid,owners,registry,tenant)
+   if contract.parallel_edit_policy(h):
+    _,cfg=registry.get(account,state)
+    h=bind_channel_revision(h,cfg)
    # Recover a committed stage after worker restart, without repeating the upload.
    already=state/"inbox"/job
-   if already.exists():
-    existing=w.read(verified_private(already/"handoff.json"))
-    if not (already/"READY").is_file() or existing.get("manifest_sha256")!=h["manifest_sha256"] or existing.get("account_id")!=h["account_id"] or existing.get("idempotency_key")!=h["idempotency_key"]:raise ValueError("EXISTING_HANDOFF_CONFLICT")
+   if already.exists() or already.is_symlink():
+    existing=verify_staged_handoff(already,h)
     receipt={"status":"QUEUE_RECOVERED","job":job,"idempotency_key":existing["idempotency_key"],"account_id":existing["account_id"]}
    else:
     when=when.astimezone(UTC)
