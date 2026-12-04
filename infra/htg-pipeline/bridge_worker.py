@@ -366,9 +366,9 @@ def build_plan(job,request):
    text=str(item.get("text") or "").strip()
    if not text:raise ValueError("COMMENTARY_MISSING:"+sid)
    if len(text)>1800:warnings.append(f"COMMENTARY_LONG_WARN:{sid}:chars={len(text)}")
-   # The voice really speaks 3.1 to 3.6 words a second, so plan at 3.2 plus a
-   # margin: a bed sized from a faster guess fails once the audio is measured.
-   spoken=max(8.0,len(text.split())/3.2+0.7)
+   # Voicebox HTG-01 speaks ~2.6–2.9 words/sec in practice; plan at 2.75 wps
+   # so TTS audio does not overrun the 1500s post-render ceiling.
+   spoken=max(8.0,len(text.split())/2.75+0.7)
    length=min(240.0,spoken+0.6)
    bed_start=float(item["bed_start"]) if item.get("bed_start") is not None else cursor
    if bed_start+length>duration:bed_start=max(0.0,duration-length)
@@ -462,7 +462,11 @@ def emit():
    "narration_provider":w.narration_provider(scope),
    "narration_status":"CONFIGURED_LIVE_CHECK_AT_RENDER" if w.narration_provider(scope)=="elevenlabs" and scoped_health["approved_narration_profile"] else ("LOCAL_READY" if scoped_health["approved_narration_profile"] else "NOT_READY"),
    "jobs":w.summary(scope),
+   "archived_jobs":w.archived_jobs(scope),
    "source_catalog":catalog,
+   "production_source_policy":{"min_distinct_original_videos":3,"max_distinct_original_videos":4,
+      "max_original_duration_exclusive_seconds":1200,"output_min_seconds":1200,"output_max_seconds":1500,
+      "instruction":"Trang selects 3–4 different original videos under 20 minutes each, all rights/integrity verified. Sỹ checks the package; Huy includes all 3–4 sources. Multiple cuts of one original still count as one. If 4 sources are too short, replace an eligible source; do not add a fifth."},
    **({"warehouse_summary":warehouse_summary} if warehouse_summary is not None else {}),
    "software_enabled":publisher.software_access_enabled(scope),
    "production_enabled":publisher.production_enabled(scope),
@@ -533,6 +537,8 @@ def rejection_hint(reason):
   return "Send keep_seconds as [[start_seconds,end_seconds],...] with numbers."
  if reason.startswith("KEEP_SECONDS_RANGE"):
   return "Each kept range must stay inside the source duration and start before it ends."
+ if reason=="PLAN_OVER_BUDGET_REVISE_WITHIN_20_40":
+  return "Keep total programme duration <= 1500s (including commentary beds and 15s outro) and source footage share within 50–85%."
  if reason.startswith("PLAN_REQUEST_"):
   return "Read htg_job_status for the current package_sha256 and the exact source ids before submitting."
  return "Read the analysis receipt for this job again and resubmit only boundaries it lists."
@@ -565,6 +571,19 @@ def _find_active_case_preview_job(scope,case_id,mode="preview"):
  except sqlite3.Error:raise
  except Exception:pass
  return None
+def _latest_job_meta(job,fallback=None):
+ """Re-query DB for latest job_id and job_revision right before emitting a receipt."""
+ try:
+  meta=w.latest_job_revision(job)
+ except (sqlite3.Error,OSError,ValueError,AttributeError):
+  try:
+   cur=w.state(job)
+   meta={"job_id":cur.get("id") or job,"scope":cur.get("scope"),"state":cur.get("state"),"job_revision":cur.get("job_revision")}
+  except (sqlite3.Error,OSError,ValueError):
+   fb=fallback if isinstance(fallback,dict) else {}
+   meta={"job_id":fb.get("id") or job,"scope":fb.get("scope"),"state":fb.get("state"),"job_revision":fb.get("job_revision")}
+ return {"job_id":meta.get("job_id") or job,"scope":meta.get("scope"),"state":meta.get("state"),"job_revision":meta.get("job_revision")}
+
 def handle(req):
  try:
   scope=sr.key(req.get("userId"),req.get("spaceId"));cfg=sr.get(ROOT,scope)
@@ -575,7 +594,7 @@ def handle(req):
  if action=="preview":
   if role!="Sỹ":return {"status":"DENIED"}
   return {"status":"CURRENT_PREVIEW","jobs":[r for r in w.summary(scope) if r["mode"]=="preview"]}
- if action in ("start","warehouse","package","plan"):
+ if action in ("start","retry","warehouse","package","plan"):
   import publisher_bridge
   if not publisher_bridge.software_access_enabled(scope):return {"status":"LICENSE_REQUIRED"}
  if action=="warehouse":
@@ -593,6 +612,17 @@ def handle(req):
  if action=="start":
   if role!="Sỹ":return {"status":"DENIED"}
   payload=coerce_payload(req.get("payload"))
+  if job is not None and isinstance(payload,dict) and payload.get("retry") is True:
+   if not isinstance(job,str) or not w.ID.fullmatch(job):return {"status":"INVALID_JOB"}
+   try:r=w.state(job)
+   except ValueError:return {"status":"DENIED"}
+   if r["scope"]!=scope:return {"status":"DENIED"}
+   import publisher_bridge
+   if r["mode"]=="production" and not publisher_bridge.production_enabled(scope):return {"status":"PRODUCTION_GATE_CLOSED"}
+   if r["state"] in w.RETRYABLE_BLOCKED_STATES:
+    retried=w.manual_retry(job)
+    return {"status":"JOB_RETRIED","job_id":retried["id"],"slot":retried["slot"],"state":retried["state"],"reused":True}
+   return {"status":"NOT_RETRYABLE_STATE","job_id":r["id"],"slot":r["slot"],"state":r["state"]}
   if not isinstance(payload,dict) or payload.get("mode") not in ("preview","production"):return {"status":"INVALID_MODE"}
   mode=payload["mode"]
   import publisher_bridge
@@ -636,7 +666,8 @@ def handle(req):
   else:
    if payload.get("daily") is True:
     is_manual=payload.get("manual") is True
-    if set(payload)!=({"mode","daily","manual"} if is_manual else {"mode","daily"}):return {"status":"INVALID_DAILY_REQUEST"}
+    is_retry=payload.get("retry") is True
+    if not set(payload).issubset({"mode","daily","manual","retry"}) or not isinstance(payload.get("manual",False),bool) or not isinstance(payload.get("retry",False),bool):return {"status":"INVALID_DAILY_REQUEST"}
     current=publisher_bridge.production_plan_for_scope(scope)
     if not current or current.get("status")!="READY":return {"status":"DAILY_PLAN_UNAVAILABLE"}
     manual=publisher_bridge.manual_plan_for_scope(scope,current)
@@ -649,8 +680,8 @@ def handle(req):
      if manual and manual.get("manual_phase") in ("IN_PROGRESS","UNKNOWN"):return {"status":"MANUAL_BATCH_IN_PROGRESS","date":manual.get("date"),"total_videos_per_day":manual.get("total_videos_per_day")}
      plan=current
     if not plan or plan.get("status")!="READY":return {"status":"DAILY_PLAN_UNAVAILABLE"}
-    results=publisher_bridge.reserve_daily_slots(scope,plan)
-    return {"status":"DAILY_SLOTS_RESERVED","manual":is_manual,"date":plan["date"],"total_videos_per_day":plan["total_videos_per_day"],"reserved":sum(x["status"]=="JOB_CREATED_OR_REUSED" for x in results),"slots":results}
+    results=publisher_bridge.reserve_daily_slots(scope,plan,retry=is_retry)
+    return {"status":"DAILY_SLOTS_RESERVED","manual":is_manual,"retry":is_retry,"date":plan["date"],"total_videos_per_day":plan["total_videos_per_day"],"reserved":sum(x["status"]=="JOB_CREATED_OR_REUSED" for x in results),"slots":results}
    explicit_slot=payload.get("slot")
    if isinstance(explicit_slot,str) and "|" in explicit_slot:
     if not publisher_bridge.valid_production_slot(scope,explicit_slot):return {"status":"INVALID_SLOT"}
@@ -676,8 +707,8 @@ def handle(req):
      reused=_find_active_case_preview_job(scope,case_id,mode="production")
      if reused is not None:
       if reused["state"]=="QUEUED":reused=w.move(reused["id"],"RESEARCHING","SLOT_RESERVED",source="QUEUED")
-      elif payload.get("retry") is True and reused["state"] in ("BLOCKED_TIMEOUT","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_RIGHTS","BLOCKED_QC"):
-       reused=w.move(reused["id"],"RESEARCHING","MANUAL_RETRY",source=reused["state"],reset_attempt=True)
+      elif payload.get("retry") is True and reused["state"] in w.RETRYABLE_BLOCKED_STATES:
+       reused=w.manual_retry(reused["id"])
       return {"status":"JOB_CREATED_OR_REUSED","job_id":reused["id"],"slot":reused["slot"],"state":reused["state"],"reused":True}
     if explicit_slot is not None:
      if not isinstance(explicit_slot,str) or not SLOT_PART.fullmatch(explicit_slot):return {"status":"INVALID_SLOT"}
@@ -697,14 +728,38 @@ def handle(req):
      slot="production:"+run
   r=w.init(scope,slot,mode)
   if r["state"]=="QUEUED":r=w.move(r["id"],"RESEARCHING","SLOT_RESERVED",source="QUEUED")
-  elif payload.get("retry") is True and r["state"] in ("BLOCKED_TIMEOUT","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_RIGHTS","BLOCKED_QC"):
-   r=w.move(r["id"],"RESEARCHING","MANUAL_RETRY",source=r["state"],reset_attempt=True)
+  elif payload.get("retry") is True and r["state"] in w.RETRYABLE_BLOCKED_STATES:
+   r=w.manual_retry(r["id"])
   return {"status":"JOB_CREATED_OR_REUSED","job_id":r["id"],"slot":r["slot"],"state":r["state"]}
  if not isinstance(job,str) or not w.ID.fullmatch(job):return {"status":"INVALID_JOB"}
  try:r=w.state(job)
  except ValueError:return {"status":"DENIED"}
  if r["scope"]!=scope:return {"status":"DENIED"}
  p=w.safe_job(job)
+ if action=="retry":
+  if role!="Sỹ":return {"status":"DENIED"}
+  import publisher_bridge
+  if r["mode"]=="production" and not publisher_bridge.production_enabled(scope):return {"status":"PRODUCTION_GATE_CLOSED"}
+  retry_payload=coerce_payload(req.get("payload"))
+  if r["state"] in w.RETRYABLE_BLOCKED_STATES:
+   retried=w.manual_retry(job)
+   return {"status":"JOB_RETRIED","job_id":retried["id"],"slot":retried["slot"],"state":retried["state"],"reused":True}
+  if r["state"]=="WAITING_EDIT_PLAN" and isinstance(retry_payload,dict) and retry_payload.get("target_stage")=="RESEARCHING":
+   with w.job_lock(job):
+    cur=w.state(job)
+    if cur["state"]!="WAITING_EDIT_PLAN" or (p/"edit_plan.json").exists():
+     return {"status":"NOT_RETRYABLE_STATE","job_id":cur["id"],"slot":cur["slot"],"state":cur["state"]}
+    try:
+     pkg=w.read(p/"production_package.json")
+     prev_hashes=[x["file_sha256"] for x in (pkg.get("sources") or []) if isinstance(x,dict) and x.get("file_sha256")]
+    except (OSError,ValueError,TypeError):
+     prev_hashes=[]
+    detail={"reason":str(retry_payload.get("reason") or "NEED_MULTI_SOURCE_PACKAGE")[:120],
+            "previous_source_hashes":prev_hashes,"owner":"Trang","job_id":job}
+    res=w.return_for_source_topup(job,detail)
+    return {**res,"status":"JOB_RETRIED" if res.get("state")=="RESEARCHING" else res.get("status"),
+            "job_id":job,"slot":cur["slot"],"state":res.get("state"),"reused":True}
+  return {"status":"NOT_RETRYABLE_STATE","job_id":r["id"],"slot":r["slot"],"state":r["state"]}
  if action=="package":
   if role!="Trang" or r["state"]!="RESEARCHING":return {"status":"BLOCKED_STATE","state":r["state"]}
   data=coerce_payload(req.get("payload"))
@@ -715,6 +770,11 @@ def handle(req):
   if path.exists():return {"status":"CANDIDATE_ALREADY_SUBMITTED"}
   if data.get("schema_version")==package_builder.REQUEST or ("case_id" in data and "titles" in data):
    try:data=package_builder.build(job,data)
+   except package_builder.source_policy.SourcePolicyError as error:
+    import asset_warehouse
+    return {"status":"PACKAGE_REJECTED",**error.detail,"job_id":job,"owner":"Trang",
+            "warehouse_candidates":asset_warehouse.available_cases(scope,job,[]),
+            "hint":"Trang must select exactly 3 or 4 distinct original videos; each duration strictly below 1200 seconds. Select new verified eligible files and resubmit the same job. Do not split one original into multiple sources."}
    except package_builder.SourceDeficit as error:
     import asset_warehouse
     excluded=[data.get("case_id"),*(data.get("additional_case_ids") or [])]
@@ -726,6 +786,21 @@ def handle(req):
      if key in old:detail[key]=old[key]
     w.jsonwrite(p/"source-deficit.json",detail)
     return {"status":"NEED_MORE_SOURCES",**detail,"hint":"Choose additional_case_ids from this tenant warehouse, or research/verify more sources, then resubmit the same job. No new job."}
+   except package_builder.SourceExcess as error:
+    import asset_warehouse
+    return {
+     "status":"PACKAGE_REJECTED",
+     **error.detail,
+     "job_id":job,
+     "owner":"Trang",
+     "warehouse_candidates":asset_warehouse.available_cases(scope,job,[]),
+     "hint":(
+      f"Total source duration {error.detail['total_source_seconds']}s exceeds max "
+      f"{error.detail['max_total_source_seconds']}s for {error.detail['source_count']} source(s). "
+      f"Select fewer/shorter ready_for_handoff cases (total <= {error.detail['max_total_source_seconds']}s, >= 1500s) "
+      "and resubmit the same job."
+     ),
+    }
    except (ValueError,OSError,KeyError) as error:return {"status":"PACKAGE_REJECTED","reason":str(error)}
   elif r["mode"]=="production":
    return {"status":"PACKAGE_REJECTED","reason":"PRODUCTION_PACKAGE_MUST_USE_VERIFIED_BUILDER"}
@@ -733,6 +808,10 @@ def handle(req):
   return {"status":"RECEIVED_PENDING_RIGHTS_ADMISSION","state":r["state"],"candidate_sha256":w.digest(path)}
  if action=="plan":
   if role!="Huy" or r["state"]!="WAITING_EDIT_PLAN":return {"status":"BLOCKED_STATE","state":r["state"]}
+  try:package_builder.source_policy.validate_sources(w.read(p/"production_package.json").get("sources"))
+  except package_builder.source_policy.SourcePolicyError as error:
+   return {"status":"PLAN_REJECTED",**error.detail,"owner":"Trang","hint":"Invalid input package; Sỹ must return this same job to Trang for 3–4 distinct sources, each under 20 minutes."}
+  except (OSError,ValueError,AttributeError):return {"status":"PLAN_REJECTED","reason":"PACKAGE_UNVERIFIED"}
   data=coerce_payload(req.get("payload"))
   if not isinstance(data,dict) or (p/"edit_plan.json").exists():return {"status":"INVALID_OR_ALREADY_SUBMITTED"}
   if data.get("schema_version")==PLAN_REQUEST or ("sources" in data and "outro_card" in data and "timeline" not in data):
@@ -761,9 +840,13 @@ def handle(req):
   w.jsonwrite(p/"edit_plan.json",data)
   return {"status":"RECEIVED_NOT_VERIFIED","state":r["state"],"warnings":data.get("warnings") or []}
  if action=="analysis":
-  if role not in ("Huy","Sỹ") or not (p/"analysis-receipt.json").is_file():return {"status":"BLOCKED_ANALYSIS"}
+  if role not in ("Huy","Sỹ"):return {"status":"DENIED"}
+  if not (p/"analysis-receipt.json").is_file():
+   if r["state"] in ("ASSET_READY","ANALYZING") or (r["state"]=="RETRY_WAIT" and r.get("retry_stage")=="ANALYZING"):
+    return {"status":"ANALYSIS_PENDING","state":r["state"],"reason":"WORKER_ANALYSIS_IN_PROGRESS","hint":"Wait for the worker to commit analysis and transition to WAITING_EDIT_PLAN; no retry or new job is required."}
+   return {"status":"BLOCKED_ANALYSIS","state":r["state"],"reason":r.get("reason") or "ANALYSIS_RECEIPT_MISSING"}
   try:content=analysis_content(job)
-  except (OSError,ValueError,KeyError) as error:return {"status":"BLOCKED_ANALYSIS","reason":type(error).__name__}
+  except (OSError,ValueError,KeyError) as error:return {"status":"BLOCKED_ANALYSIS","state":r["state"],"reason":"ANALYSIS_RECEIPT_INVALID:"+type(error).__name__}
   query=coerce_payload(req.get("payload"))
   if isinstance(query,dict) and query.get("source_id") is not None:
    sid=query["source_id"]
@@ -776,7 +859,10 @@ def handle(req):
    rows=w.read(base/"transcript.json")
    selected=[{"i":i,**row} for i,row in enumerate(rows) if float(row["end"])>a and float(row["start"])<b]
    points=[[round(max(a,x),3),round(min(b,y),3)] for x,y in safe_windows(rows,w.read(base/"silences.json"),src["duration_seconds"]) if y>=a and x<=b]
-   return {"status":"ANALYSIS_WINDOW","source_id":sid,"original_range":[a,b],
+   win_meta=_latest_job_meta(job,fallback=r)
+   return {"status":"ANALYSIS_WINDOW","job_id":win_meta["job_id"],"scope":win_meta["scope"],
+           "job_revision":win_meta["job_revision"],"revision":win_meta["job_revision"],
+           "source_id":sid,"original_range":[a,b],
            "transcript":selected,"cut_points":points[:1000],
            "dead_air_intervals":[x for x in src["dead_air_intervals"] if x[1]>=a and x[0]<=b],
            "ocr":[x for x in src["ocr"] if a<=x["at"]<=b]}
@@ -800,7 +886,11 @@ def handle(req):
    points=source["cut_points"]
    if len(points)>120:
     compact["cut_points"]=[points[round(i*(len(points)-1)/119)] for i in range(120)]
-   w.jsonwrite(ROOT/"receipts"/(rid+".json"),{"request_id":rid,"result":{"status":"ANALYSIS_SOURCE","source":compact},"at":time.time()})
+   src_meta=_latest_job_meta(job,fallback=r)
+   w.jsonwrite(ROOT/"receipts"/(rid+".json"),{"request_id":rid,"job_id":src_meta["job_id"],
+     "job_revision":src_meta["job_revision"],"revision":src_meta["job_revision"],
+     "result":{"status":"ANALYSIS_SOURCE","job_id":src_meta["job_id"],"scope":src_meta["scope"],
+     "job_revision":src_meta["job_revision"],"revision":src_meta["job_revision"],"source":compact},"at":time.time()})
    blocks=[]
    step=max(1,len(rows)//6)
    for row in rows[::step][:6]:
@@ -812,7 +902,10 @@ def handle(req):
      "suggested_ratio_seconds":source.get("suggested_ratio_seconds"),
      "summary_text":" ".join(str(r["text"]) for r in rows[:6])[:900],
      "blocks":blocks,"receipt_id":rid})
-  return {"status":"ANALYSIS_READY","manifest":content["manifest"],"opener":content["opener"],
+  ready_meta=_latest_job_meta(job,fallback=r)
+  return {"status":"ANALYSIS_READY","job_id":ready_meta["job_id"],"scope":ready_meta["scope"],
+    "job_revision":ready_meta["job_revision"],"revision":ready_meta["job_revision"],
+    "manifest":content["manifest"],"opener":content["opener"],
     "sources":summary,"plan_rules":PLAN_RULES,"programme_budget":content["programme_budget"],
     "note":"Read each receipt_id; review the actual speech and visual evidence. Use original-time EDL, 20–40% per source on revision 2, target package budget 20–25 minutes. No filler/repeating. Select more eligible action/speech within each source if short; a repeated short plan returns the same job to Trang's warehouse. Historic revision 1 remains advisory."}
  return {"status":"INVALID_ACTION"}
@@ -832,5 +925,16 @@ def tick():
    result=handle(req)
   except sqlite3.Error:raise
   except Exception as e:result={"status":"BLOCKED_INTERNAL","reason":type(e).__name__}
-  w.jsonwrite(out,{"request_id":p.stem,"result":result,"at":time.time()})
+  receipt_doc={"request_id":p.stem,"result":result,"at":time.time()}
+  target_job=req.get("job_id") or (result.get("job_id") if isinstance(result,dict) else None)
+  if isinstance(target_job,str) and w.ID.fullmatch(target_job) and isinstance(result,dict) and result.get("status") not in ("DENIED","INVALID_JOB"):
+   latest=_latest_job_meta(target_job)
+   receipt_doc["job_id"]=latest["job_id"]
+   if latest.get("job_revision") is not None:
+    receipt_doc["job_revision"]=latest["job_revision"]
+    receipt_doc["revision"]=latest["job_revision"]
+    result["job_id"]=latest["job_id"]
+    result["job_revision"]=latest["job_revision"]
+    result["revision"]=latest["job_revision"]
+  w.jsonwrite(out,receipt_doc)
  emit()

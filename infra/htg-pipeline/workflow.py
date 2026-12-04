@@ -44,12 +44,19 @@ TRANSITIONS={
  "UPLOADING":{"UPLOADED_UNLISTED","RETRY_WAIT","BLOCKED_UPLOAD_UNCERTAIN","BLOCKED_RUNTIME","BLOCKED_TIMEOUT","MISSED"},
  "UPLOADED_UNLISTED":{"PUBLISHED","BLOCKED_UPLOAD_UNCERTAIN","MISSED"},
  "RETRY_WAIT":{"RESEARCHING","ANALYZING","WAITING_EDIT_PLAN","RENDERING","QC","READY_FOR_PUBLISH","UPLOADING","BLOCKED_TIMEOUT"},
- "BLOCKED_TIMEOUT":{"RESEARCHING","RETRY_WAIT"},
- "BLOCKED_RUNTIME":{"RESEARCHING","RETRY_WAIT"},
- "BLOCKED_ASSET":{"RESEARCHING","RETRY_WAIT"},
- "BLOCKED_RIGHTS":{"RESEARCHING","RETRY_WAIT"},
- "BLOCKED_QC":{"RESEARCHING","RETRY_WAIT"},
+ "BLOCKED_TIMEOUT":{"RESEARCHING","ANALYZING","WAITING_EDIT_PLAN","RENDERING","QC","READY_FOR_PUBLISH","RETRY_WAIT"},
+ "BLOCKED_RUNTIME":{"RESEARCHING","ANALYZING","WAITING_EDIT_PLAN","RENDERING","QC","READY_FOR_PUBLISH","RETRY_WAIT"},
+ "BLOCKED_ASSET":{"RESEARCHING","ANALYZING","WAITING_EDIT_PLAN","RENDERING","QC","READY_FOR_PUBLISH","RETRY_WAIT"},
+ "BLOCKED_RIGHTS":{"RESEARCHING","ANALYZING","WAITING_EDIT_PLAN","RENDERING","QC","READY_FOR_PUBLISH","RETRY_WAIT"},
+ "BLOCKED_QC":{"RESEARCHING","ANALYZING","WAITING_EDIT_PLAN","RENDERING","QC","READY_FOR_PUBLISH","RETRY_WAIT"},
 }
+RETRYABLE_BLOCKED_STATES=(
+ "BLOCKED_TIMEOUT",
+ "BLOCKED_RUNTIME",
+ "BLOCKED_ASSET",
+ "BLOCKED_RIGHTS",
+ "BLOCKED_QC",
+)
 # Trạng thái worker phải tự nhặt. QUEUED nằm trong danh sách này vì init() chỉ ghi
 # dòng QUEUED rồi đứng im: ai tạo job mà quên đẩy sang RESEARCHING thì job chết
 # trong hàng đợi, không log, không lỗi. Worker tự nhận thay vì trông vào người gọi.
@@ -100,6 +107,9 @@ _TENANT_LOCKS={}
 _TENANT_LOCKS_GUARD=threading.Lock()
 _QC_THREADS={}
 _QC_GUARD=threading.Lock()
+_STAGE_THREADS={}
+_STAGE_GUARD=threading.Lock()
+MAX_STAGE_THREADS=4
 def digest(p):
  h=hashlib.sha256()
  with open(p,"rb") as f:
@@ -183,6 +193,15 @@ def row(con,job):
  return dict(r)
 def state(job):
  with db() as con:return row(con,job)
+def latest_job_revision(job):
+ """Query DB directly for the latest job_id, scope, state, and event revision."""
+ with db() as con:
+  r=con.execute(
+   "SELECT jobs.id AS job_id, jobs.scope, jobs.state, (SELECT MAX(seq) FROM events WHERE events.job=jobs.id) AS job_revision FROM jobs WHERE id=?",
+   (job,),
+  ).fetchone()
+  if not r:raise ValueError("JOB_NOT_FOUND")
+  return dict(r)
 def move(job,target,reason=None,artifact=None,source=None,reset_attempt=False):
  with db() as con:
   con.execute("BEGIN IMMEDIATE");r=row(con,job);old=r["state"]
@@ -243,13 +262,13 @@ def replan(job,stage,reason):
  except OSError:pass
  if attempt>PLAN_ATTEMPT_LIMIT:return move(job,"BLOCKED_QC","ESCALATED_AFTER_"+str(PLAN_ATTEMPT_LIMIT)+"_ATTEMPTS:"+reason,source=stage)
  return move(job,"WAITING_EDIT_PLAN",reason,source=stage)
-def return_for_source_topup(job,detail):
+def return_for_source_topup(job,detail,replace_invalid_package=False):
  """Called with job_lock, from WAITING_EDIT_PLAN only; preserve all admitted evidence.
  Never mutate a committed package. Next Trang handoff uses the same job and fresh
  admission, with at least one new independently verified source from its warehouse.
  """
  p=safe_job(job);r=state(job)
- if r["state"]!="WAITING_EDIT_PLAN" or (p/"edit_plan.json").exists():
+ if r["state"]!="WAITING_EDIT_PLAN" or ((p/"edit_plan.json").exists() and not replace_invalid_package):
   raise ValueError("STALE_TOPUP_STATE")
  parents=p/"source-topups"
  if parents.is_symlink():raise ValueError("UNSAFE_TOPUP_PATH")
@@ -263,6 +282,12 @@ def return_for_source_topup(job,detail):
  names=["production_package.json","candidate-package.json","admission.json","assets",
         "analysis-receipt.json","plan-shortage.json","source-deficit.json","plan-rejection.json","plan-attempts.json","plan-warnings.json"]
  names.extend(x.name for x in p.glob("analysis-*") if x.is_dir())
+ if replace_invalid_package:
+  # Preserve every rejected plan/output and its receipts; no stale artifact may
+  # be mistaken for the newly admitted package. Job must be waiting, not rendering.
+  names.extend(["edit_plan.json","render-receipt.json","trusted-qc.json","qc-report.json"])
+  for pattern in ("edit-plan-rejected-*.json","render-*","final-*.mp4","analysis-*.log"):
+   names.extend(x.name for x in p.glob(pattern))
  moved=[]
  try:
   for name in dict.fromkeys(names):
@@ -270,12 +295,14 @@ def return_for_source_topup(job,detail):
    if src.is_symlink():raise ValueError("UNSAFE_TOPUP_ARTIFACT")
    if src.exists():os.replace(src,box/name);moved.append(name)
   jsonwrite(p/"source-deficit.json",detail)
-  move(job,"RESEARCHING","NEED_MORE_SOURCES",source="WAITING_EDIT_PLAN",reset_attempt=True)
+  move(job,"RESEARCHING","SOURCE_PACKAGE_POLICY_RESELECT" if replace_invalid_package else "NEED_MORE_SOURCES",source="WAITING_EDIT_PLAN",reset_attempt=True)
+  _release_job_case_usage(r["scope"],job)
  except Exception:
   (p/"source-deficit.json").unlink(missing_ok=True)
   for name in reversed(moved):os.replace(box/name,p/name)
   box.rmdir()
   raise
+ if replace_invalid_package:_release_job_case_usage(r["scope"],job)
  return {"status":"NEED_MORE_SOURCES","state":"RESEARCHING",**detail,
          "hint":"Trang: use warehouse_candidates and add new verified source(s), same job; do not reuse an identical package."}
 
@@ -311,6 +338,57 @@ def retry(job,stage,reason):
   con.execute("UPDATE jobs SET state=?,reason=?,attempt=?,retry_stage=?,wake_at=?,deadline=NULL,updated=? WHERE id=?",(target,reason,i+1,stage,wake,t,job))
   con.execute("INSERT INTO events(job,at,old_state,new_state,reason) VALUES(?,?,?,?,?)",(job,t,stage,target,reason))
   return row(con,job)
+def resume_stage_for_job(job):
+ p=safe_job(job)
+ if (p/"render-receipt.json").is_file() and not (p/"render-receipt.json").is_symlink():
+  if (p/"trusted-qc.json").is_file() and not (p/"trusted-qc.json").is_symlink() and (p/"duy-queue-receipt.json").is_file() and not (p/"duy-queue-receipt.json").is_symlink():
+   return "READY_FOR_PUBLISH"
+  return "QC"
+ if (p/"edit_plan.json").is_file() and not (p/"edit_plan.json").is_symlink():
+  return "RENDERING"
+ if (p/"analysis-receipt.json").is_file() and not (p/"analysis-receipt.json").is_symlink():
+  return "WAITING_EDIT_PLAN"
+ if (p/"admission.json").is_file() and not (p/"admission.json").is_symlink() and (p/"production_package.json").is_file() and not (p/"production_package.json").is_symlink():
+  return "ANALYZING"
+ return "RESEARCHING"
+def _release_job_case_usage(scope,job):
+ usage_path=ROOT/"tenants"/scope/"case-usage.json"
+ with tenant_lock(scope):
+  if not usage_path.is_file() or usage_path.is_symlink():return
+  try:usage=read(usage_path)
+  except (OSError,ValueError):return
+  if not isinstance(usage,dict):return
+  updated={cid:jid for cid,jid in usage.items() if jid!=job}
+  if updated!=usage:jsonwrite(usage_path,updated)
+def _archive_blocked_package_for_research(job,r):
+ p=safe_job(job)
+ parents=p/"source-topups"
+ if parents.is_symlink():raise ValueError("UNSAFE_TOPUP_PATH")
+ box=parents/("blocked-"+str(time.time_ns()))
+ box.mkdir(parents=True,mode=0o700)
+ names=["production_package.json","candidate-package.json","admission.json","assets",
+        "analysis-receipt.json","plan-shortage.json","source-deficit.json","plan-rejection.json","plan-attempts.json","plan-warnings.json"]
+ names.extend(x.name for x in p.glob("analysis-*") if x.is_dir())
+ for name in dict.fromkeys(names):
+  src=p/name
+  if not src.is_symlink() and src.exists():
+   os.replace(src,box/name)
+ _release_job_case_usage(r["scope"],job)
+def manual_retry(job,target_stage=None,reason="MANUAL_RETRY"):
+ with job_lock(job):
+  r=state(job);old=r["state"]
+  if old not in RETRYABLE_BLOCKED_STATES:raise ValueError(f"NOT_RETRYABLE_STATE:{old}")
+  p=safe_job(job)
+  if old=="BLOCKED_ASSET" and (target_stage=="RESEARCHING" or (target_stage is None and (p/"production_package.json").is_file() and str(r.get("reason") or "").startswith(("MEDIA_PROCESS_EXIT_","WORKER_EXIT_","REMOTE_MEDIA_FAILED","SOURCE_")))):
+   _archive_blocked_package_for_research(job,r)
+   stage="RESEARCHING"
+  elif old=="BLOCKED_QC" and r["mode"]=="production" and str(r.get("reason") or "").startswith("PRODUCTION_DURATION_TARGET_NOT_MET:"):
+   # A rejected measured duration must not resume an obsolete publishing receipt.
+   stage="QC"
+  else:
+   stage=target_stage or resume_stage_for_job(job)
+  if stage not in TRANSITIONS.get(old,set()):raise ValueError(f"INVALID_RETRY_STAGE:{old}:{stage}")
+  return move(job,stage,reason,source=old,reset_attempt=True)
 @contextlib.contextmanager
 def job_lock(job):
  p=safe_job(job)
@@ -420,6 +498,8 @@ def verify_bundle(job):
  package=p/"production_package.json";admission=p/"admission.json";assets=p/"assets"
  if not package.is_file() or not admission.is_file() or not assets.is_dir():raise ValueError("BLOCKED_ASSET")
  pkg=read(package);reg=read(admission)
+ from source_policy import validate_sources
+ validate_sources(pkg.get("sources"))
  # Trusted workspace files must not be writable by untrusted agents.
  if any(x.is_symlink() or x.stat().st_mode & 0o077 for x in (p,package,admission,assets)):raise ValueError("INVALID_PRIVATE_ASSET_REGISTRY")
  validate_package(pkg,reg,digest(package),assets)
@@ -464,6 +544,9 @@ def _parse_ts(val):
     return v/1000.0 if v>1e12 else v
    except ValueError:return None
  return None
+def _analysis_attempt(p,attempt):
+ while (p/f"analysis-{attempt}").exists():attempt+=1
+ return attempt
 def _render_attempt(p,attempt):
  # An earlier attempt can still own this index after a replan resets the counter.
  while (p/f"final-{attempt}.mp4").exists() or (p/f"render-{attempt}").exists():attempt+=1
@@ -529,6 +612,19 @@ def execute(job):
    target_stage=r["retry_stage"] or "RESEARCHING"
    if target_stage not in TRANSITIONS["RETRY_WAIT"]:target_stage="RESEARCHING"
    r=move(job,target_stage,"RETRY_RESUMED",source=stage);stage=r["state"]
+  if stage=="WAITING_EDIT_PLAN" and (p/"production_package.json").is_file():
+   from source_policy import validate_sources,SourcePolicyError
+   pkg=read(p/"production_package.json")
+   try:validate_sources(pkg.get("sources"))
+   except SourcePolicyError as error:
+    detail={**error.detail,"owner":"Trang","job_id":job,
+            "previous_source_hashes":[x.get("file_sha256") for x in (pkg.get("sources") or []) if isinstance(x,dict) and x.get("file_sha256")]}
+    return_for_source_topup(job,detail,replace_invalid_package=True)
+    return state(job)
+  if stage in ("QC","READY_FOR_PUBLISH") and (p/"production_package.json").is_file():
+   from source_policy import validate_sources,SourcePolicyError
+   try:validate_sources(read(p/"production_package.json").get("sources"))
+   except SourcePolicyError as error:return move(job,"BLOCKED_QC",str(error),source=stage)
   if stage in ("QC","READY_FOR_PUBLISH","UPLOADING","UPLOADED_UNLISTED"):
    import publisher_bridge
    return publisher_bridge.process(job,stage)
@@ -557,6 +653,17 @@ def execute(job):
   try:
    if stage=="ANALYZING":
     verify_bundle(job)
+    rec_path=p/"analysis-receipt.json"
+    if rec_path.is_file() and not rec_path.is_symlink():
+     try:
+      rec=read(rec_path)
+      adir=(p/rec["directory"]).resolve()
+      man=adir/"analysis_manifest.json"
+      if adir.parent==p.resolve() and man.is_file() and digest(man)==rec["manifest_sha256"]:
+       if read(man).get("package_sha256")==digest(p/"production_package.json"):
+        return move(job,"WAITING_EDIT_PLAN",artifact=rec["manifest_sha256"],source=stage,reset_attempt=True)
+     except (OSError,ValueError,KeyError,TypeError):pass
+    attempt=_analysis_attempt(p,r["attempt"])
     out=p/("analysis-"+str(attempt))
     if not remote_dispatch(jobdir=p,job=job,scope=r["scope"],stage=stage,attempt=attempt,deadline=r["deadline"],analysis=out):
      td=_find_worker_task_dir(job,r,stage,attempt)
@@ -613,22 +720,24 @@ def execute(job):
    msg=str(e) if isinstance(e,(ValueError,RuntimeError)) and str(e) else type(e).__name__
    return move(job,"BLOCKED_ASSET",msg[:300],source=stage)
 def watchdog():
- with db() as con:rows=[dict(x) for x in con.execute("SELECT id,scope,state,attempt,deadline,heartbeat,retry_stage,wake_at FROM jobs WHERE (deadline IS NOT NULL AND (deadline<? OR (state IN ('ANALYZING','RENDERING') AND heartbeat<?))) OR (state='RETRY_WAIT' AND retry_stage='WAITING_EDIT_PLAN' AND wake_at<=?)",(now(),now()-90,now()))]
+ with db() as con:rows=[dict(x) for x in con.execute("SELECT id,scope,state,attempt,deadline,heartbeat,retry_stage,wake_at FROM jobs WHERE (deadline IS NOT NULL AND (deadline<? OR (state IN ('ANALYZING','RENDERING') AND heartbeat<?))) OR (state='RETRY_WAIT' AND wake_at<=?)",(now(),now()-90,now()))]
  for r in rows:
   try:
    with job_lock(r["id"]):
     current=state(r["id"])
     if current["state"]!=r["state"]:continue
     if r["state"]=="RETRY_WAIT":
-     # Resume existing planner retries even while the render executor is busy.
-     if current["retry_stage"]=="WAITING_EDIT_PLAN" and (current["wake_at"] or 0)<=now():
-      move(r["id"],"WAITING_EDIT_PLAN","RETRY_RESUMED",source="RETRY_WAIT")
+     target_stage=current["retry_stage"] or "RESEARCHING"
+     if target_stage not in TRANSITIONS["RETRY_WAIT"]:target_stage="RESEARCHING"
+     if (current["wake_at"] or 0)<=now():
+      move(r["id"],target_stage,"RETRY_RESUMED",source="RETRY_WAIT")
      continue
     # A submitted plan is queued for execution, not a planner timeout.
     if r["state"]=="WAITING_EDIT_PLAN" and (safe_job(r["id"])/"edit_plan.json").is_file():continue
     if current["state"] in ("ANALYZING","RENDERING") and current["deadline"] is not None and current["deadline"]>=now():
      attempt=current["attempt"]
-     if current["state"]=="RENDERING":attempt=_render_attempt(safe_job(r["id"]),attempt)
+     if current["state"]=="ANALYZING":attempt=_analysis_attempt(safe_job(r["id"]),attempt)
+     elif current["state"]=="RENDERING":attempt=_render_attempt(safe_job(r["id"]),attempt)
      td=_find_worker_task_dir(r["id"],current,current["state"],attempt)
      if td is not None:
       lstate,_=_check_worker_lease(td)
@@ -656,6 +765,15 @@ def _run_qc_async(job_id):
   print("WORKER_ERROR",job_id,type(e).__name__,flush=True)
  finally:
   with _QC_GUARD:_QC_THREADS.pop(job_id,None)
+def _run_stage_async(job_id):
+ try:
+  execute(job_id)
+ except BlockingIOError:
+  pass
+ except Exception as e:
+  print("WORKER_ERROR",job_id,type(e).__name__,flush=True)
+ finally:
+  with _STAGE_GUARD:_STAGE_THREADS.pop(job_id,None)
 def tick():
  watchdog()
  with db() as con:
@@ -669,9 +787,18 @@ def tick():
      existing=_QC_THREADS.get(r["id"])
      if existing is not None and existing.is_alive():continue
      t=threading.Thread(target=_run_qc_async,args=(r["id"],),name=f"htg-qc-{r['id'][:12]}",daemon=True)
-     t.start()
      _QC_THREADS[r["id"]]=t
-   else:execute(r["id"])
+     t.start()
+   else:
+    with _STAGE_GUARD:
+     for k,th in list(_STAGE_THREADS.items()):
+      if not th.is_alive():_STAGE_THREADS.pop(k,None)
+     existing=_STAGE_THREADS.get(r["id"])
+     if existing is not None and existing.is_alive():continue
+     if len(_STAGE_THREADS)>=MAX_STAGE_THREADS:continue
+     t=threading.Thread(target=_run_stage_async,args=(r["id"],),name=f"htg-stage-{r['id'][:12]}",daemon=True)
+     _STAGE_THREADS[r["id"]]=t
+     t.start()
   except (BlockingIOError,LeaseLost):continue
   except sqlite3.Error:raise
   except Exception as e:
@@ -766,12 +893,51 @@ def _case_usage_reverse(scope):
    return {str(v):str(k) for k,v in usage.items() if isinstance(v,str)}
  except Exception:pass
  return {}
+def production_evidence(path, qc_report):
+ """Report measured outcome separately from technical QC; never infer success from chat."""
+ result={"render_verified":False,"duration_seconds":None,"minimum_seconds":1200,
+         "maximum_seconds":1500,"missing_seconds":None,"production_target_met":None,
+         "qc_decision":None,"status":"NOT_VERIFIED"}
+ receipt=_safe_json_read(path/"render-receipt.json")
+ trusted=_safe_json_read(path/"trusted-qc.json")
+ if not isinstance(receipt,dict) or not isinstance(trusted,dict) or not isinstance(qc_report,dict):return result
+ video=receipt.get("video")
+ if not isinstance(video,str) or not re.fullmatch(r"final-[0-9]+\.mp4",video):return result
+ try:
+  artifact=path/video
+  if artifact.is_symlink() or not artifact.is_file() or artifact.stat().st_size!=receipt.get("bytes"):return result
+ except OSError:return result
+ digest_value=receipt.get("sha256")
+ if not isinstance(digest_value,str) or not re.fullmatch(r"[0-9a-f]{64}",digest_value):return result
+ if trusted.get("artifact_sha256")!=digest_value or qc_report.get("artifact_sha256")!=digest_value:return result
+ measurements=trusted.get("measurements")
+ if not isinstance(measurements,dict):return result
+ duration=measurements.get("duration_seconds")
+ if isinstance(duration,bool) or not isinstance(duration,(int,float)) or not 0<duration<86400:return result
+ result.update(render_verified=True,duration_seconds=round(duration,3),
+   missing_seconds=round(max(0,1200-duration),3),
+   production_target_met=1200<=duration<=1500,
+   qc_decision=trusted.get("decision"),
+   status="TARGET_MET" if 1200<=duration<=1500 else "TARGET_SHORT" if duration<1200 else "TARGET_LONG")
+ return result
+
+def archived_jobs(scope):
+ """Operator-owned tombstones; not runnable jobs and never another tenant's records."""
+ if not isinstance(scope,str) or not re.fullmatch(r"[0-9a-f]{64}",scope):return []
+ data=_safe_json_read(ROOT/"tenants"/scope/"archived-jobs.json")
+ if not isinstance(data,dict) or data.get("scope")!=scope:return []
+ rows=data.get("jobs")
+ if not isinstance(rows,list):return []
+ return [{"id":r["id"],"state":"ARCHIVED","previous_state":str(r.get("previous_state") or "")[:64],
+          "reason":str(r.get("reason") or "")[:300],"archived_at":r.get("archived_at")}
+         for r in rows[:100] if isinstance(r,dict) and isinstance(r.get("id"),str) and ID.fullmatch(r["id"])]
+
 def summary(scope=None):
  out=[]
  rev_usage=_case_usage_reverse(scope)
  ledger_cache={}
  with db() as con:
-  rows=[dict(x) for x in con.execute("SELECT * FROM jobs WHERE (? IS NULL OR scope=?) ORDER BY created DESC LIMIT 100",(scope,scope))]
+  rows=[dict(x) for x in con.execute("SELECT jobs.*, (SELECT MAX(seq) FROM events WHERE events.job=jobs.id) AS job_revision FROM jobs WHERE (? IS NULL OR scope=?) ORDER BY created DESC LIMIT 100",(scope,scope))]
  for r in rows:
   owner=OWNERS.get(r["retry_stage"] if r["state"]=="RETRY_WAIT" else r["state"],"Sỹ")
   reason=(str(r["reason"])[:300]) if r["reason"] is not None else None
@@ -781,7 +947,7 @@ def summary(scope=None):
   has_candidate=has_package=has_admission=has_analysis=has_plan=has_render=has_trusted_qc=False
   case_id=rev_usage.get(r["id"])
   video_id=None
-  plan_rejection=qc_summary=duy_stage=duy_upload=release_status=source_deficit=None
+  plan_rejection=qc_summary=duy_stage=duy_upload=release_status=source_deficit=outcome=None
   try:
    p=safe_job(r["id"])
    cand_p=p/"candidate-package.json"
@@ -809,6 +975,7 @@ def summary(scope=None):
      "hint":str(pr.get("hint") or "")[:300],
     }
    qr=_safe_json_read(p/"qc-report.json")
+   outcome=production_evidence(p,qr)
    if isinstance(qr,dict):
     raw_failures=qr.get("failures") if isinstance(qr.get("failures"),list) else []
     raw_warnings=qr.get("warnings") if isinstance(qr.get("warnings"),list) else []
@@ -885,6 +1052,7 @@ def summary(scope=None):
   item={
    **{k:r[k] for k in ("id","mode","state","attempt","retry_stage","wake_at","heartbeat","deadline","updated","version","slot")},
    "reason":reason,
+   "job_revision":r.get("job_revision"),
    "responsible_bot":owner,
    "case_id":case_id,
    "video_id":video_id,
@@ -899,6 +1067,7 @@ def summary(scope=None):
   if plan_rejection is not None:item["plan_rejection"]=plan_rejection
   if isinstance(source_deficit,dict):item["source_deficit"]=source_deficit
   if qc_summary is not None:item["qc_summary"]=qc_summary
+  if outcome is not None:item["production_evidence"]=outcome
   if duy_stage is not None:item["duy_stage"]=duy_stage
   if duy_upload is not None:item["duy_upload"]=duy_upload
   if release_status is not None:item["release_status"]=release_status
