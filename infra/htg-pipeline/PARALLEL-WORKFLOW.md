@@ -1,0 +1,15 @@
+# HT-Group parallel workflow (revision 3)
+
+New jobs are admitted with a durable workflow-policy marker. Existing jobs keep revision 2; do not modify their packages or receipts. The SQLite job and event tables are reused (no new schema migration).
+
+- Duy reads Channel Management's configured daily quota and per-channel slots, including configured channels awaiting connection. Publishing still requires channel credentials, valid rights and an eligible slot.
+- Trang reads the scoped `parallel_stock` projection of the actual warehouse. The daily inventory target is 5 distinct eligible sources per scheduled video; subtract unused verified stock and today's already allocated sources. In-flight downloads count against new requests. Only 900–1800s originals with verified rights and integrity can enter automatic allocation. Downloads use the existing background pool (up to four concurrent per batch).
+- Each verified download wakes the scheduler; a scope lock plus case-usage reservations prevent double allocation. Oldest feasible set is selected (2–5 distinct originals); today's footage plays first, carryover follows. Existing rights, per-source 20–40% retention, commentary, original sound and QC requirements remain in force. Main programme is 1200–1500s, exclusive of the 240s outro (1440–1740s total).
+- Huy receives the existing analysis/plan wakeup for each allocated job, independent of other downloads. The employee worker extracts a JPEG from the resulting video; Sỹ receives `WAITING_THUMBNAIL` only after independent QC. Its image-edit request passes that actual JPEG to the user's configured OpenAI or OpenAI-compatible image provider. It never substitutes a text-only generator or silently charges a hosted account.
+- The server binds the derivative thumbnail to the scope, job, worker artifact, original thumbnail and package hashes. Its verified receipt is added to the Duy queue/handoff (with AI-edit disclosure); original QC and package are not rebuilt. A failed or uncertain call is blocked, not blindly retried or published. New render revisions require new thumbnail verification.
+
+## Release order
+
+1. Preserve current job/worker evidence; finish or reconcile active work before switching runtime. Use a **staged copy** of the release runtime, not the currently running runtime. Run `python3 tools/htg-worker/prepare-parallel-runtime.py --runtime <staged-runtime>` to update the renderer and shared contract; the script keeps original files in that copy.
+2. Build the normal and full signed employee-worker release using the established release process. Both builders refuse an unprepared runtime. Deploy the matching Admin pipeline, bridge and API code together with the updated worker; do not publish real videos during a smoke test.
+3. Confirm identity/scope, Channel Management quota, rights-verified inventory, the revision-3 timeline, worker receipt, QC, configured reference-image edit API, final thumbnail hash and Duy internal schedule. Test actual provider credentials only with explicit operator approval and a test job. Old revision packages retain their existing format.

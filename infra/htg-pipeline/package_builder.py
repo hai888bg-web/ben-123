@@ -17,6 +17,7 @@ import subprocess
 import threading
 
 import asset_warehouse
+import source_policy
 import workflow as w
 
 REQUEST = "htg.package-request.v1"
@@ -84,7 +85,42 @@ class SourceDeficit(ValueError):
         self.detail = detail
         super().__init__(detail["reason"])
 
-def plan_timing(durations: list[float]) -> dict:
+
+class SourceExcess(ValueError):
+    def __init__(self, detail):
+        self.detail = detail
+        super().__init__(detail["reason"])
+
+def plan_parallel_timing(durations: list[float]) -> dict:
+    """Find a feasible main programme plus a 240s outro, retaining the existing source policy."""
+    if not 2 <= len(durations) <= 5 or not all(source_policy.duration_ok(d, 3) for d in durations):
+        raise ValueError("SOURCE_POLICY_REV3")
+    total = sum(durations)
+    lo, hi = total * MIN_RETENTION_RATIO, total * MAX_RETENTION_RATIO
+    # Preserve at least 50% original footage including outro, and commentary per source.
+    # Intersection of all constraints gives a feasible programme interval.
+    lower = max(1440.0, lo / .85, lo + 240 + len(durations)*20, 2*(240 + len(durations)*20))
+    upper = min(1740.0, 2*hi)
+    if lower > upper + 1e-8:
+        raise ValueError("NO_FEASIBLE_20_25_MINUTE_PROGRAMME")
+    for programme in (min(upper, max(lower, 1590.0)), lower, upper):
+        low = max(lo, programme * .50)
+        high = min(hi, programme * .85, programme - 240 - len(durations)*20)
+        if low > high:
+            continue
+        raw = min(high, max(low, programme*.63))
+        kept = [round(raw*d/total, 3) for d in durations]
+        raw = round(sum(kept), 3)
+        commentary = round(programme-240-raw, 3)
+        return {"planned_per_source":kept,"planned_total":raw,"commentary_est":commentary,
+                "outro_seconds":240.0,"extra":round(commentary+240,3),"total_programme":programme,
+                "raw_share":round(raw/programme,4),"warnings":[]}
+    raise ValueError("NO_FEASIBLE_20_25_MINUTE_PROGRAMME")
+
+
+def plan_timing(durations: list[float], revision=2) -> dict:
+    if source_policy.parallel(revision):
+        return plan_parallel_timing(durations)
     """New packages: 20–40% of every source, 20–25 minute finished programme."""
     if not durations or any(d <= 0 for d in durations):
         raise ValueError("INVALID_SOURCE_DURATIONS")
@@ -99,7 +135,16 @@ def plan_timing(durations: list[float]) -> dict:
             "required_raw_seconds":600,"missing_raw_seconds":shortage,
             "minimum_additional_original_seconds":math.ceil(shortage/MAX_RETENTION_RATIO)})
     if min_raw > 1275 or min_raw + len(durations)*20 + OUTRO_SECONDS > 1500:
-        raise ValueError("TOO_MANY_SOURCE_SECONDS_SELECT_FEWER")
+        max_raw_budget = min(1275.0, 1500.0 - OUTRO_SECONDS - len(durations) * 20.0)
+        max_total = math.floor((max_raw_budget / MIN_RETENTION_RATIO) * 1000.0) / 1000.0
+        raise SourceExcess({
+            "reason": "TOO_MANY_SOURCE_SECONDS_SELECT_FEWER",
+            "total_source_seconds": round(total_duration, 3),
+            "max_total_source_seconds": max_total,
+            "min_raw_seconds": min_raw,
+            "max_raw_budget_seconds": round(max_raw_budget, 3),
+            "source_count": len(durations),
+        })
     desired_raw = min(
         MAX_RETENTION_RATIO * total_duration,
         max(
@@ -207,6 +252,7 @@ def build(job: str, request: dict) -> dict:
     w.safe_job(job)
     state = w.state(job)
     scope = state["scope"]
+    revision = w.policy_revision(job)
     tenant = w.ROOT / "tenants" / scope
     assets_root = (tenant / "assets").resolve()
 
@@ -236,7 +282,14 @@ def build(job: str, request: dict) -> dict:
         files = [dict(entry, agency=entry.get("agency") or cases[cid].get("agency")) for cid in selected_cases for entry in (cases[cid].get("files") or [])]
         if not files:
             raise ValueError("EMPTY_CASE_FILES")
-        opener_index = int(opener.get("file_index", 0))
+        source_policy.validate_sources(files, revision=revision)
+        if source_policy.parallel(revision):
+            from parallel_pipeline import order_files
+            files = order_files(scope, files)
+            # Rev3 must place newly downloaded footage before carryover; opener cannot override it.
+            opener_index = 0
+        else:
+            opener_index = int(opener.get("file_index", 0))
         if not 0 <= opener_index < len(files):
             raise ValueError("OPENER_FILE_INDEX")
         opener_file = files[opener_index]
@@ -300,6 +353,11 @@ def build(job: str, request: dict) -> dict:
                 raise ValueError(f"ASSET_OUTSIDE_ROOT:{ref}")
             verified_entries.append((entry, rec, resolved))
 
+        # Pre-validate duration timing on catalog durations before hashing multi-GB files.
+        catalog_durations = [float(entry.get("duration_seconds") or 0.0) for entry, _, _ in verified_entries]
+        if all(d > 0 for d in catalog_durations):
+            plan_timing(catalog_durations, revision)
+
     # Run CPU/media verification and thumbnail extraction outside tenant_lock.
     probed_durations: list[float] = []
     for entry, rec, path in verified_entries:
@@ -313,7 +371,8 @@ def build(job: str, request: dict) -> dict:
             raise ValueError("SOURCE_DURATION_CHANGED")
         probed_durations.append(duration)
 
-    timing = plan_timing(probed_durations)
+    source_policy.validate_sources([entry for entry, _, _ in verified_entries], probed_durations, revision=revision)
+    timing = plan_timing(probed_durations, revision)
     for warning in timing["warnings"]:
         _LOG.warning("package_builder timing warning (%s / %s): %s", job, case_id, warning)
 
@@ -329,6 +388,7 @@ def build(job: str, request: dict) -> dict:
             "rights_evidence_ref": "rights-evidence.json",
             "attribution": str(entry.get("agency") or case["agency"]) + " — body-worn camera footage",
             "planned_excerpt_seconds": planned,
+            **({"carryover": entry["carryover"]} if source_policy.parallel(revision) else {}),
         })
 
     opener_path = verified_entries[0][2]
@@ -391,7 +451,7 @@ def build(job: str, request: dict) -> dict:
         "ticket_id": str(request.get("ticket_id") or f"ticket-{case_id}-20261201"),
         "video_id": str(request.get("video_id") or f"video-{case_id}-20261201"),
         "topic_id": "topic-bodycam-compilation",
-        "config_revision": 2,
+        "config_revision": revision,
         "case_id": case_id,
         "case_ids": selected_cases,
         "format": "bodycam_compilation",
@@ -402,7 +462,7 @@ def build(job: str, request: dict) -> dict:
         "original_contribution_plan": {
             "description": (
                 "English commentary over a bed of the case footage, the strongest beats kept "
-                "with their original sound, and one ~15s closing summary card. No overlay cards."
+                "with their original sound, and one closing summary card. No overlay cards."
             ),
             "estimated_seconds": timing["extra"],
             "estimated_commentary_seconds": timing["commentary_est"],

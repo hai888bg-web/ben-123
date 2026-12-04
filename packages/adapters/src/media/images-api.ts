@@ -106,6 +106,7 @@ export async function requestImagesApiImage(
     prompt: string;
     /** Extra request fields the provider's own API takes, such as its routing preferences. */
     extraBody?: Record<string, unknown>;
+    reference?: Uint8Array;
     fetch?: typeof fetch;
     resolveHostname?: ResolveHostname;
     /** What the response's usage says the image cost, in micro-dollars, if it says. */
@@ -121,19 +122,36 @@ export async function requestImagesApiImage(
   let headerRequestId: string | undefined;
   try {
     const trimmedKey = options.apiKey?.trim();
+    let requestBody: BodyInit;
+    if (options.reference) {
+      const form = new FormData();
+      form.append(
+        "image",
+        new Blob([new Uint8Array(options.reference)], { type: "image/jpeg" }),
+        "reference.jpg",
+      );
+      form.append("model", options.model);
+      form.append("prompt", parsed.data.prompt);
+      form.append("n", "1");
+      for (const [key, value] of Object.entries(options.extraBody ?? {}))
+        form.append(key, String(value));
+      requestBody = form;
+    } else {
+      requestBody = JSON.stringify({
+        ...options.extraBody,
+        model: options.model,
+        prompt: parsed.data.prompt,
+        n: 1,
+      });
+    }
     const response = await (options.fetch ?? fetch)(options.endpoint, {
       method: "POST",
       headers: {
         ...options.headers,
         ...(trimmedKey ? { Authorization: `Bearer ${trimmedKey}` } : {}),
-        "Content-Type": "application/json",
+        ...(options.reference ? {} : { "Content-Type": "application/json" }),
       },
-      body: JSON.stringify({
-        ...options.extraBody,
-        model: options.model,
-        prompt: parsed.data.prompt,
-        n: 1,
-      }),
+      body: requestBody,
       signal,
       redirect: "error",
     });

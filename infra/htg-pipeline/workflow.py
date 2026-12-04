@@ -16,7 +16,7 @@ def _load_manifest():
 SKILL_MANIFEST,_MANIFEST_USED=_load_manifest()
 VERSION=SKILL_MANIFEST["archive_sha256"]
 ARCHIVE=pathlib.Path(os.environ.get("HTG_SKILL_ARCHIVE",str(_MANIFEST_USED.parent/("bodycam-v"+SKILL_MANIFEST["version"]+".zip"))))
-TIMEOUT={"RESEARCHING":600,"ANALYZING":7200,"WAITING_EDIT_PLAN":1200,"RENDERING":10800,"QC":1200,"UPLOADING":3600}
+TIMEOUT={"RESEARCHING":600,"ANALYZING":7200,"WAITING_EDIT_PLAN":1200,"RENDERING":10800,"QC":1200,"WAITING_THUMBNAIL":1200,"UPLOADING":3600}
 RETRY_DELAYS=(30,30,30,30,30)
 WORKER_CLAIM_GRACE_SECONDS=150.0
 WORKER_STALE_LEASE_SECONDS=90.0
@@ -41,7 +41,8 @@ TRANSITIONS={
  "ANALYZING":{"WAITING_EDIT_PLAN","RETRY_WAIT","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_TIMEOUT"},
  "WAITING_EDIT_PLAN":{"RENDERING","RESEARCHING","BLOCKED_QC","BLOCKED_RUNTIME","BLOCKED_ASSET","RETRY_WAIT","BLOCKED_TIMEOUT"},
  "RENDERING":{"QC","RETRY_WAIT","WAITING_EDIT_PLAN","BLOCKED_RUNTIME","BLOCKED_QC","BLOCKED_TIMEOUT"},
- "QC":{"READY_FOR_PUBLISH","PREVIEW_READY","BLOCKED_QC","BLOCKED_TIMEOUT","WAITING_EDIT_PLAN","RESEARCHING"},
+ "QC":{"WAITING_THUMBNAIL","READY_FOR_PUBLISH","PREVIEW_READY","BLOCKED_QC","BLOCKED_TIMEOUT","WAITING_EDIT_PLAN","RESEARCHING"},
+ "WAITING_THUMBNAIL":{"READY_FOR_PUBLISH","PREVIEW_READY","BLOCKED_QC","BLOCKED_TIMEOUT"},
  "READY_FOR_PUBLISH":{"UPLOADING","RETRY_WAIT","BLOCKED_RUNTIME","BLOCKED_QC","BLOCKED_TIMEOUT","MISSED"},
  "UPLOADING":{"UPLOADED_UNLISTED","RETRY_WAIT","BLOCKED_UPLOAD_UNCERTAIN","BLOCKED_RUNTIME","BLOCKED_TIMEOUT","MISSED"},
  "UPLOADED_UNLISTED":{"PUBLISHED","BLOCKED_UPLOAD_UNCERTAIN","MISSED"},
@@ -62,7 +63,7 @@ RETRYABLE_BLOCKED_STATES=(
 # Trạng thái worker phải tự nhặt. QUEUED nằm trong danh sách này vì init() chỉ ghi
 # dòng QUEUED rồi đứng im: ai tạo job mà quên đẩy sang RESEARCHING thì job chết
 # trong hàng đợi, không log, không lỗi. Worker tự nhận thay vì trông vào người gọi.
-RUNNABLE_STATES=("QUEUED","RESEARCHING","ASSET_READY","ANALYZING","WAITING_EDIT_PLAN","RENDERING","RETRY_WAIT","QC","READY_FOR_PUBLISH","UPLOADING","UPLOADED_UNLISTED")
+RUNNABLE_STATES=("QUEUED","RESEARCHING","ASSET_READY","ANALYZING","WAITING_EDIT_PLAN","RENDERING","RETRY_WAIT","QC","WAITING_THUMBNAIL","READY_FOR_PUBLISH","UPLOADING","UPLOADED_UNLISTED")
 # A rejected plan is rework for Huy, not a dead job. These codes name a plan rule the
 # renderer refused, so the job goes back for an edit instead of stopping in BLOCKED_QC.
 PLAN_FAILURE_CODES=("UNVERIFIED_CUT_BOUNDARY","UNLICENSED_RUN","KEPT_TOO_","UNDER_RETENTION","SOURCE_CLIP_TOO_SHORT","BED_","COMMENTARY_","EVIDENCE_REFS","OPENER_","OUTRO_","FINAL_DURATION","PROGRAMME_","PLAN_","OVERLAY_DISABLED","NARRATION_")
@@ -195,6 +196,15 @@ def row(con,job):
  return dict(r)
 def state(job):
  with db() as con:return row(con,job)
+def policy_revision(job):
+ p=safe_job(job)/"workflow-policy.json"
+ if not p.is_file():return 2
+ doc=read(p)
+ if doc.get("revision")!=3:raise ValueError("INVALID_WORKFLOW_POLICY")
+ return 3
+def stage_deadline(job,target,t):
+ if target=="RESEARCHING" and policy_revision(job)>=3:return t+12*3600
+ return t+TIMEOUT[target] if target in TIMEOUT else None
 def latest_job_revision(job):
  """Query DB directly for the latest job_id, scope, state, and event revision."""
  with db() as con:
@@ -209,7 +219,7 @@ def move(job,target,reason=None,artifact=None,source=None,reset_attempt=False):
   con.execute("BEGIN IMMEDIATE");r=row(con,job);old=r["state"]
   if source is not None and old!=source:raise ValueError("STALE_STATE")
   if target not in TRANSITIONS.get(old,set()):raise ValueError(f"INVALID_TRANSITION:{old}:{target}")
-  t=now();con.execute("UPDATE jobs SET state=?,reason=?,updated=?,heartbeat=?,deadline=?,attempt=CASE WHEN ? THEN 0 ELSE attempt END WHERE id=?",(target,reason,t,t,t+TIMEOUT[target] if target in TIMEOUT else None,reset_attempt,job))
+  t=now();con.execute("UPDATE jobs SET state=?,reason=?,updated=?,heartbeat=?,deadline=?,attempt=CASE WHEN ? THEN 0 ELSE attempt END WHERE id=?",(target,reason,t,t,stage_deadline(job,target,t),reset_attempt,job))
   con.execute("INSERT INTO events(job,at,old_state,new_state,reason,artifact_sha256) VALUES(?,?,?,?,?,?)",(job,t,old,target,reason,artifact))
   return row(con,job)
 WORKER_BLOCKED=re.compile(r"Blocked: (\S+)")
@@ -287,7 +297,7 @@ def return_for_source_topup(job,detail,replace_invalid_package=False):
  if replace_invalid_package:
   # Preserve every rejected plan/output and its receipts; no stale artifact may
   # be mistaken for the newly admitted package. Job must be waiting, not rendering.
-  names.extend(["edit_plan.json","render-receipt.json","trusted-qc.json","qc-report.json"])
+  names.extend(["edit_plan.json","render-receipt.json","trusted-qc.json","qc-report.json","thumbnail-final.json","thumbnail-ai.jpg","thumbnail-error.json"])
   for pattern in ("edit-plan-rejected-*.json","render-*","final-*.mp4","analysis-*.log"):
    names.extend(x.name for x in p.glob(pattern))
  moved=[]
@@ -319,7 +329,9 @@ def init(scope,slot,mode="preview"):
   con.execute("BEGIN IMMEDIATE");t=now()
   safe_job(job).mkdir(mode=0o700,exist_ok=True)
   c=con.execute("INSERT OR IGNORE INTO jobs(id,scope,slot,mode,version,state,created,updated) VALUES(?,?,?,?,?,'QUEUED',?,?)",(job,scope,slot,mode,VERSION,t,t))
-  if c.rowcount:con.execute("INSERT INTO events(job,at,new_state) VALUES(?,?,'QUEUED')",(job,t))
+  if c.rowcount:
+   jsonwrite(safe_job(job)/"workflow-policy.json",{"revision":3})
+   con.execute("INSERT INTO events(job,at,new_state) VALUES(?,?,'QUEUED')",(job,t))
   return row(con,job)
 class LeaseLost(RuntimeError):pass
 
@@ -522,7 +534,7 @@ def verify_bundle(job):
  if not package.is_file() or not admission.is_file() or not assets.is_dir():raise ValueError("BLOCKED_ASSET")
  pkg=read(package);reg=read(admission)
  from source_policy import validate_sources
- validate_sources(pkg.get("sources"))
+ validate_sources(pkg.get("sources"),revision=pkg.get("config_revision",2))
  # Trusted workspace files must not be writable by untrusted agents.
  if any(x.is_symlink() or x.stat().st_mode & 0o077 for x in (p,package,admission,assets)):raise ValueError("INVALID_PRIVATE_ASSET_REGISTRY")
  validate_package(pkg,reg,digest(package),assets)
@@ -638,7 +650,7 @@ def execute(job):
   if stage=="WAITING_EDIT_PLAN" and (p/"production_package.json").is_file():
    from source_policy import validate_sources,SourcePolicyError
    pkg=read(p/"production_package.json")
-   try:validate_sources(pkg.get("sources"))
+   try:validate_sources(pkg.get("sources"),revision=pkg.get("config_revision",2))
    except SourcePolicyError as error:
     detail={**error.detail,"owner":"Trang","job_id":job,
             "previous_source_hashes":[x.get("file_sha256") for x in (pkg.get("sources") or []) if isinstance(x,dict) and x.get("file_sha256")]}
@@ -646,12 +658,16 @@ def execute(job):
     return state(job)
   if stage in ("QC","READY_FOR_PUBLISH") and (p/"production_package.json").is_file():
    from source_policy import validate_sources,SourcePolicyError
-   try:validate_sources(read(p/"production_package.json").get("sources"))
+   try:
+    pkg=read(p/"production_package.json");validate_sources(pkg.get("sources"),revision=pkg.get("config_revision",2))
    except SourcePolicyError as error:return move(job,"BLOCKED_QC",str(error),source=stage)
-  if stage in ("QC","READY_FOR_PUBLISH","UPLOADING","UPLOADED_UNLISTED"):
+  if stage in ("QC","WAITING_THUMBNAIL","READY_FOR_PUBLISH","UPLOADING","UPLOADED_UNLISTED"):
    import publisher_bridge
    return publisher_bridge.process(job,stage)
   if stage=="RESEARCHING":
+   if policy_revision(job)>=3 and not (p/"candidate-package.json").exists() and not (p/"production_package.json").exists():
+    import parallel_pipeline
+    parallel_pipeline.prepare(job)
    if (p/"candidate-package.json").is_file() and not (p/"admission.json").is_file():
     import asset_admission
     try:asset_admission.admit(job)
@@ -774,6 +790,7 @@ def watchdog():
     if current["deadline"] is None or (current["deadline"]>=now() and not (r["state"] in ("ANALYZING","RENDERING") and (current["heartbeat"] or 0)<now()-90)):continue
     if r["state"] in ("RESEARCHING","ANALYZING","WAITING_EDIT_PLAN","RENDERING","UPLOADING"):retry(r["id"],r["state"],"DEADLINE_EXPIRED")
     elif r["state"]=="QC":move(r["id"],"BLOCKED_TIMEOUT","QC_DEADLINE",source="QC")
+    elif r["state"]=="WAITING_THUMBNAIL":move(r["id"],"BLOCKED_QC","THUMBNAIL_DEADLINE",source="WAITING_THUMBNAIL")
   except (BlockingIOError,ValueError,LeaseLost):continue
   except sqlite3.Error:raise
   except Exception as e:
@@ -862,7 +879,8 @@ def loop():
    if not thread.is_alive():raise RuntimeError("CONTROL_THREAD_STOPPED")
    tick()
   except Exception as e:print("EXECUTOR_ERROR",type(e).__name__,flush=True)
-  time.sleep(5)
+  import parallel_pipeline
+  parallel_pipeline.WAKE.wait(5);parallel_pipeline.WAKE.clear()
 OWNERS={
  "QUEUED":"Sỹ",
  "RESEARCHING":"Trang",
@@ -871,6 +889,7 @@ OWNERS={
  "WAITING_EDIT_PLAN":"Huy",
  "RENDERING":"Huy",
  "QC":"Sỹ",
+ "WAITING_THUMBNAIL":"Sỹ",
  "READY_FOR_PUBLISH":"Duy",
  "UPLOADING":"Duy",
  "UPLOADED_UNLISTED":"Duy",
@@ -919,8 +938,10 @@ def _case_usage_reverse(scope):
  return {}
 def production_evidence(path, qc_report):
  """Report measured outcome separately from technical QC; never infer success from chat."""
- result={"render_verified":False,"duration_seconds":None,"minimum_seconds":1200,
-         "maximum_seconds":1500,"missing_seconds":None,"production_target_met":None,
+ from contract import programme_limits
+ minimum,maximum=programme_limits(_safe_json_read(path/"production_package.json") or {})
+ result={"render_verified":False,"duration_seconds":None,"minimum_seconds":minimum,
+         "maximum_seconds":maximum,"missing_seconds":None,"production_target_met":None,
          "qc_decision":None,"status":"NOT_VERIFIED"}
  receipt=_safe_json_read(path/"render-receipt.json")
  trusted=_safe_json_read(path/"trusted-qc.json")
@@ -939,10 +960,10 @@ def production_evidence(path, qc_report):
  duration=measurements.get("duration_seconds")
  if isinstance(duration,bool) or not isinstance(duration,(int,float)) or not 0<duration<86400:return result
  result.update(render_verified=True,duration_seconds=round(duration,3),
-   missing_seconds=round(max(0,1200-duration),3),
-   production_target_met=1200<=duration<=1500,
+   missing_seconds=round(max(0,minimum-duration),3),
+   production_target_met=minimum<=duration<=maximum,
    qc_decision=trusted.get("decision"),
-   status="TARGET_MET" if 1200<=duration<=1500 else "TARGET_SHORT" if duration<1200 else "TARGET_LONG")
+   status="TARGET_MET" if minimum<=duration<=maximum else "TARGET_SHORT" if duration<minimum else "TARGET_LONG")
  return result
 
 def archived_jobs(scope):
@@ -1092,6 +1113,7 @@ def summary(scope=None):
    "package_sha256":package_sha256,
    "analysis_manifest_sha256":analysis_manifest_sha256,
    "config_revision":config_revision,
+   "workflow_policy_revision":policy_revision(r["id"]),
    "responsible_bot":owner,
    "case_id":case_id,
    "video_id":video_id,
@@ -1102,6 +1124,7 @@ def summary(scope=None):
    "has_plan":has_plan,
    "has_render":has_render,
    "has_trusted_qc":has_trusted_qc,
+   "thumbnail_ready":(safe_job(r["id"])/"thumbnail-final.json").is_file(),
   }
   if plan_rejection is not None:item["plan_rejection"]=plan_rejection
   if isinstance(source_deficit,dict):item["source_deficit"]=source_deficit

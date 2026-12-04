@@ -120,8 +120,26 @@ export const duyChannelConsoleHandler: ToolHandler = async (ctx, call) => {
       });
     }
     if (action === "production_plan") {
-      const plan = await store.getProductionPlan(ctx.run.userId);
-      return call.finish({ status: "OK", plan });
+      const [plan, channels] = await Promise.all([
+        store.getProductionPlan(ctx.run.userId),
+        store.listChannels(ctx.run.userId),
+      ]);
+      const configuredChannels = channels
+        .filter((channel) => channel.enabled && channel.dailyLimit > 0)
+        .map((channel) => ({
+          channelId: channel.id,
+          label: channel.alias,
+          videos: channel.releaseTimes.slice(0, channel.dailyLimit).length,
+        }));
+      return call.finish({
+        status: "OK",
+        plan,
+        configuredQuota: {
+          date: plan.date,
+          totalVideos: configuredChannels.reduce((sum, channel) => sum + channel.videos, 0),
+          channels: configuredChannels,
+        },
+      });
     }
     if (action === "list_queue") {
       const [queue, jobs] = await Promise.all([

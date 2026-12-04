@@ -29,6 +29,8 @@ _LOCK_GUARD = threading.Lock()
 _SCOPE_LOCKS: dict[str, threading.RLock] = {}
 _BG_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="htg-ingest-bg")
 _BG_FUTURES: dict[str, list] = {}
+_INFLIGHT: set[tuple[str,str]] = set()
+_INFLIGHT_LOCK = threading.Lock()
 
 
 def _utc_now() -> str:
@@ -126,6 +128,11 @@ def _sha256(path: pathlib.Path) -> str:
 
 def _probe_media(path: pathlib.Path) -> dict:
     proc = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)], check=True, capture_output=True, text=True, timeout=60)
+    # ffprobe may exit 0 with valid stream metadata even when the decoder
+    # reported corrupt frames. At -v error, nonempty stderr is real media
+    # trouble; never promote such a file to ready_for_handoff.
+    if proc.stderr.strip():
+        raise ValueError("SOURCE_PROBE_DECODE_ERROR")
     info = json.loads(proc.stdout)
     streams = info.get("streams") or []
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
@@ -135,6 +142,12 @@ def _probe_media(path: pathlib.Path) -> dict:
         raise ValueError("SOURCE_STREAMS_MISSING")
     if not math.isfinite(duration) or duration < 2.0:
         raise ValueError("INVALID_MEDIA_DURATION")
+    dec = subprocess.run(
+        ["ffmpeg", "-v", "error", "-xerror", "-ss", "0", "-t", "2", "-i", str(path), "-f", "null", "-"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if dec.returncode != 0:
+        raise ValueError("SOURCE_DECODE_FAILED")
     return {"duration_seconds": round(duration, 3), "video_codec": video.get("codec_name"), "audio_codec": audio.get("codec_name"), "width": video.get("width"), "height": video.get("height")}
 
 
@@ -537,6 +550,10 @@ def register_research(scope: str, data: dict) -> dict:
             vid = str(raw.get("video_id") or raw.get("source_id") or "").strip()
             if not vid:
                 failed.append({"error": "MISSING_VIDEO_ID"}); continue
+            if data.get("parallel") is True:
+                from source_policy import duration_ok
+                if not duration_ok(raw.get("duration_seconds"),3):
+                    failed.append({"video_id":vid,"error":"SOURCE_MUST_BE_15_TO_30_MINUTES"}); continue
             sid = _clean_id(str(raw.get("source_id") or vid), "src")
             asset_ref = _clean_id(str(raw.get("asset_ref") or f"asset-{sid}"), "asset")
             existing = candidates.get(vid) or {}
@@ -552,7 +569,7 @@ def register_research(scope: str, data: dict) -> dict:
                 "media_downloaded": bool(existing.get("media_downloaded", False)), "rights_verified": bool(existing.get("rights_verified", False)),
             }
             candidates[vid] = record
-            target_case_id = raw.get("case_id") or case_id
+            target_case_id = raw.get("case_id") or case_id or (f"case-{sid}" if data.get("parallel") is True else None)
             if target_case_id:
                 target_case_id = _clean_id(str(target_case_id), "case")
                 case_obj = cases.setdefault(target_case_id, {
@@ -775,8 +792,10 @@ def _ingest_single(scope: str, target: dict, *, downloader=None, sleep=None, pro
         _update_catalog_entries(catalog, asset_ref, {"asset_state": "downloaded", "relative_path": target_name, "media_downloaded": True, "integrity_verified": False, "bytes": size})
         jsonwrite(tenant / "approved-assets.json", inventory); jsonwrite(tenant / "source-catalog.json", catalog)
 
-    ver = verify_integrity(scope, {"asset_refs": [asset_ref]}, prober=prober)
+    ver = verify_integrity(scope, {"asset_refs": [asset_ref], "parallel": target.get("parallel") is True}, prober=prober)
     if ver["ok"]:
+        from parallel_pipeline import asset_ready
+        asset_ready()
         return {**ver["ok"][0], "ok": True, "retries": retries}
     fail = dict(ver["failed"][0]) if ver["failed"] else {"asset_ref": asset_ref, "asset_state": "blocked_asset", "error": "INTEGRITY_FAILED"}
     return {**fail, "ok": False, "retries": retries}
@@ -820,28 +839,51 @@ def ingest_media(scope: str, data: dict, *, downloader=None, sleep=None, prober=
             if not directive_ok:
                 _set_blocked_in_memory(inventory, catalog, ref, "blocked_rights", "NO_OPERATOR_DIRECTIVE")
                 pre_failed.append({"asset_ref": ref, "asset_state": "blocked_rights", "error": "NO_OPERATOR_DIRECTIVE", "non_recoverable": True}); continue
+            if data.get("parallel") is True:
+                from source_policy import duration_ok
+                if st=="ready_for_handoff":
+                    continue
+                _, entry = _find_case_entry(catalog, None, ref)
+                if not entry or not duration_ok(entry.get("duration_seconds"),3):
+                    pre_failed.append({"asset_ref":ref,"error":"SOURCE_MUST_BE_15_TO_30_MINUTES"}); continue
             dl_url = str(rec.get("download_url") or "").strip()
             if not dl_url:
                 pre_failed.append({"asset_ref": ref, "asset_state": st, "error": "MISSING_DOWNLOAD_URL", "non_recoverable": True}); continue
             target_name = rec.get("relative_path") or rec.get("planned_relative_path") or _target_filename(ref, dl_url, None)
             targets.append({
-                "asset_ref": ref, "download_url": dl_url, "target_name": target_name,
+                "asset_ref": ref, "download_url": dl_url, "target_name": target_name, "parallel": data.get("parallel") is True,
                 "download_kind": rec.get("download_kind") or ("local" if dl_url.startswith("source-review/") else "https"),
             })
         if not directive_ok and pre_failed:
             jsonwrite(tenant / "approved-assets.json", inventory); jsonwrite(tenant / "source-catalog.json", catalog)
 
+    # Claim each in-flight asset once. Count queued work against quota before submission.
+    with _INFLIGHT_LOCK:
+        targets = [t for t in targets if (scope,t["asset_ref"]) not in _INFLIGHT]
+        if data.get("parallel") is True:
+            budget = max(0,int(data.get("download_missing",0))-sum(s==scope for s,_ in _INFLIGHT))
+            targets = targets[:budget]
+        _INFLIGHT.update((scope,t["asset_ref"]) for t in targets)
+
+    def run_target(target):
+        try:
+            return _ingest_single(scope,target,downloader=downloader,sleep=sleep,prober=prober)
+        finally:
+            with _INFLIGHT_LOCK:
+                _INFLIGHT.discard((scope,target["asset_ref"]))
+
     def _run_batch() -> tuple[list[dict], list[dict]]:
         ok_list, fail_list = [], list(pre_failed)
         if targets:
             with ThreadPoolExecutor(max_workers=min(4, len(targets)), thread_name_prefix="htg-dl") as pool:
-                for fut in as_completed([pool.submit(_ingest_single, scope, t, downloader=downloader, sleep=sleep, prober=prober) for t in targets]):
+                for fut in as_completed([pool.submit(run_target,t) for t in targets]):
                     res = fut.result()
                     (ok_list if res.get("ok") else fail_list).append(res)
         return ok_list, fail_list
 
     if not wait:
-        _BG_FUTURES.setdefault(scope, []).append(_BG_EXECUTOR.submit(_run_batch))
+        _BG_FUTURES[scope] = [f for f in _BG_FUTURES.get(scope,[]) if not f.done()]
+        if targets:_BG_FUTURES[scope].append(_BG_EXECUTOR.submit(_run_batch))
         return {"status": "INGEST_QUEUED", "scope": scope, "queued": [t["asset_ref"] for t in targets], "failed": pre_failed, "warehouse_summary": warehouse_summary(scope)}
 
     ok_list, fail_list = _run_batch()
@@ -899,6 +941,9 @@ def verify_integrity(scope: str, data: dict, *, prober=None) -> dict:
                     raise ValueError("SOURCE_STREAMS_MISSING")
                 if not math.isfinite(duration) or duration < 2.0:
                     raise ValueError("INVALID_MEDIA_DURATION")
+                if data.get("parallel") is True:
+                    from source_policy import duration_ok
+                    if not duration_ok(duration,3):raise ValueError("SOURCE_MUST_BE_15_TO_30_MINUTES")
                 if case_entry and case_entry.get("integrity_verified") and case_entry.get("duration_seconds") is not None and abs(duration - float(case_entry["duration_seconds"])) > 0.2:
                     raise ValueError("SOURCE_DURATION_CHANGED")
             except Exception as exc:
@@ -907,11 +952,11 @@ def verify_integrity(scope: str, data: dict, *, prober=None) -> dict:
                 failed.append({"asset_ref": ref, "asset_state": "blocked_asset", "error": err_code}); continue
 
             size = resolved.stat().st_size
-            rec.update({"asset_state": "ready_for_handoff", "media_downloaded": True, "integrity_verified": True, "file_sha256": actual_sha, "bytes": size, "ffprobe": media})
+            rec.update({"asset_state": "ready_for_handoff", "media_downloaded": True, "integrity_verified": True, "file_sha256": actual_sha, "bytes": size, "ffprobe": media, "ready_at": rec.get("ready_at") or now_iso})
             rec.pop("blocked_reason", None); inventory["assets"][ref] = rec
             _update_catalog_entries(catalog, ref, {
                 "asset_state": "ready_for_handoff", "relative_path": rel_path, "sha256": actual_sha,
-                "bytes": size, "duration_seconds": round(duration, 3), "media_downloaded": True, "rights_verified": True, "integrity_verified": True,
+                "bytes": size, "duration_seconds": round(duration, 3), "media_downloaded": True, "rights_verified": True, "integrity_verified": True, "ready_at": rec["ready_at"],
             })
             ok.append({"asset_ref": ref, "asset_state": "ready_for_handoff", "relative_path": rel_path, "file_sha256": actual_sha, "bytes": size, "ffprobe": media})
 
@@ -940,6 +985,10 @@ def available_cases(scope: str, job: str, exclude=()) -> list[dict]:
             files = case.get("files") or []
             hashes = [e.get("sha256") for e in files]
             if not files or not all(hashes) or len(set(hashes)) != len(hashes) or any(h in reserved for h in hashes):continue
+            # The builder selects all files in a case; don't suggest an ineligible case.
+            from source_policy import duration_ok, MAX_SOURCES, PARALLEL_MAX_SOURCES
+            revision=w.policy_revision(job) if job else 2
+            if len(files)>(PARALLEL_MAX_SOURCES if revision>=3 else MAX_SOURCES) or any(not duration_ok(e.get("duration_seconds"),revision) for e in files):continue
             records=[(inventory.get("assets") or {}).get(e.get("asset_ref")) for e in files]
             if not all(isinstance(rec,dict) and rec.get("rights_verified") is True
                        and rec.get("file_sha256")==entry.get("sha256") and rec.get("integrity_verified") is True

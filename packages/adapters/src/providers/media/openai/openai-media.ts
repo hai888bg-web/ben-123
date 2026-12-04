@@ -95,6 +95,24 @@ export class OpenAIMediaGenerationProvider implements MediaGenerationProvider {
       context,
     );
   }
+  editImage(
+    input: MediaGenerationInput & { reference: Uint8Array },
+    context: AdapterContext,
+  ): Promise<GeneratedMedia> {
+    const model = input.model?.trim() || this.options.imageModel;
+    checkMediaModelId(model);
+    return requestImagesApiImage(
+      {
+        ...this.options,
+        endpoint: this.endpoint.replace(/generations$/, "edits"),
+        model,
+        prompt: input.prompt,
+        reference: input.reference,
+        extraBody: { size: aspectRatioToImageSize(input.aspectRatio) ?? "1536x1024" },
+      },
+      context,
+    );
+  }
   async generateVideo(): Promise<MediaVideoJob> {
     throw new MediaGenerationError("unsupported");
   }

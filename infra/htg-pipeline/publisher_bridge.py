@@ -3,6 +3,7 @@ Admin production uses authorized selected-channel configuration; each artifact s
 """
 import datetime as dt, hashlib, json, os, pathlib, re, sqlite3, sys, time
 import workflow as w
+import contract
 ROOT=w.ROOT
 CODE_DIR=pathlib.Path(__file__).resolve().parent
 import scope_registry as sr
@@ -45,6 +46,16 @@ def qc_flags(a):
   item=(a.get("qc") or {}).get(key)
   if not isinstance(item,dict) or item.get("status")!="PASS":raise ValueError("QC_NOT_PASS:"+key)
  return {key:True for key in QC_CHECKS} # legacy Duy adapter only, derived from individually verified v2 checks
+def production_duration_error(certificate):
+ """Technical warnings are not proof the measured production target was met."""
+ measurements=certificate.get("measurements") if isinstance(certificate,dict) else None
+ duration=measurements.get("duration_seconds") if isinstance(measurements,dict) else None
+ if isinstance(duration,bool) or not isinstance(duration,(int,float)) or not 0<duration<86400:
+  return "PRODUCTION_DURATION_NOT_VERIFIED"
+ minimum,maximum=contract.programme_limits(certificate)
+ if not minimum<=duration<=maximum:
+  return f"PRODUCTION_DURATION_TARGET_NOT_MET:{duration:.3f}"
+ return None
 def verified_qc(job,verify_video=True):
  p=w.safe_job(job);r=w.read(verified_private(p/"render-receipt.json"))
  a=w.read(verified_private(p/"trusted-qc.json"));qc_flags(a)
@@ -62,14 +73,24 @@ def verified_qc_bundle(job):
  thumb=(p/"assets"/adm["assets"][chosen["asset_ref"]]["relative_path"]).resolve()
  if (p/"assets").resolve() not in thumb.parents or w.digest(thumb)!=chosen["file_sha256"] or a.get("thumbnail_sha256")!=chosen["file_sha256"]:raise ValueError("THUMBNAIL_CHANGED")
  return p,r,a,chosen,video,manifest,thumb
+def final_thumbnail(job,chosen,thumb):
+ import thumbnail_workflow
+ if contract.parallel_edit_policy(w.read(w.safe_job(job)/"production_package.json")):return thumbnail_workflow.verified(job)
+ return chosen,thumb
+
 def approval(job):
  p,r,a,chosen,video,manifest,thumb=verified_qc_bundle(job)
  if w.state(job)["mode"]=="preview":
   return p,r,a,{"thumbnail":chosen},video,manifest,thumb
+ duration_error=production_duration_error(a)
+ if duration_error:raise ValueError(duration_error)
  prepare,*_=imports()
  h=prepare(p/"production_package.json",p/"admission.json",manifest,verified_private(p/"trusted-qc.json"),p/"assets",video)
  adm=w.read(p/"admission.json");thumb=(p/"assets"/adm["assets"][h["thumbnail"]["asset_ref"]]["relative_path"]).resolve()
  if (p/"assets").resolve() not in thumb.parents or w.digest(thumb)!=h["thumbnail"]["file_sha256"]:raise ValueError("THUMBNAIL_CHANGED")
+ if contract.parallel_edit_policy(w.read(p/"production_package.json")):
+  h["thumbnail"],thumb=final_thumbnail(job,chosen,thumb)
+  h["description"] += "\nThumbnail is AI-edited illustration; not an unaltered evidence frame."
  return p,r,a,h,video,manifest,thumb
 def _tenant_state_for(uid,owners,registry,tenant):
  state=tenant.state_for(uid,owners)
@@ -113,36 +134,36 @@ def _tenant_configured_channels(uid,owners,registry,tenant):
   item["_dir"]=p
   item["_source"]="duy_state"
   out.append(item)
- if not out:
-  for ch in (_desktop_channels_file(uid) or []):
-   if not isinstance(ch,dict) or ch.get("enabled") is not True:continue
-   if ch.get("privacy","unlisted")!="unlisted":continue
-   acct=str(ch.get("id") or "")
-   if not ACCOUNT_RE.fullmatch(acct) or acct in seen:continue
-   times=_valid_hhmm_list(ch.get("releaseTimes"))
-   daily=int(ch.get("dailyLimit") or 0)
-   if not times or daily<=0:continue
-   lead=ch.get("minimumLeadMinutes",300)
-   lead=max(30,int(lead)) if isinstance(lead,int) else 300
-   cid=str(ch.get("youtubeChannelId") or "")
-   seen.add(acct)
-   out.append({
-    "account_id":acct,
-    "channel_id":cid,
-    "label":str(ch.get("alias") or ch.get("youtubeChannelTitle") or acct),
-    "channel_title":str(ch.get("youtubeChannelTitle") or ch.get("alias") or acct),
-    "config_revision":str(ch.get("configRevision") or "1"),
-    "privacy":"unlisted",
-    "daily_limit":min(daily,len(times)) if daily>len(times) else daily,
-    "release_times":times,
-    "made_for_kids":bool(ch.get("madeForKids",False)),
-    "audience_confirmed":bool(ch.get("audienceConfirmed",False)),
-    "minimum_lead_minutes":lead,
-    "enabled":True,
-    "schedule_configured":True,
-    "_dir":None,
-    "_source":"desktop_channels",
-   })
+ # Native channel management may contain additional configured accounts.
+ for ch in (_desktop_channels_file(uid) or []):
+  if not isinstance(ch,dict) or ch.get("enabled") is not True:continue
+  if ch.get("privacy","unlisted")!="unlisted":continue
+  acct=str(ch.get("id") or "")
+  if not ACCOUNT_RE.fullmatch(acct) or acct in seen:continue
+  times=_valid_hhmm_list(ch.get("releaseTimes"))
+  daily=int(ch.get("dailyLimit") or 0)
+  if not times or daily<=0:continue
+  lead=ch.get("minimumLeadMinutes",300)
+  lead=max(30,int(lead)) if isinstance(lead,int) else 300
+  cid=str(ch.get("youtubeChannelId") or "")
+  seen.add(acct)
+  out.append({
+   "account_id":acct,
+   "channel_id":cid,
+   "label":str(ch.get("alias") or ch.get("youtubeChannelTitle") or acct),
+   "channel_title":str(ch.get("youtubeChannelTitle") or ch.get("alias") or acct),
+   "config_revision":str(ch.get("configRevision") or "1"),
+   "privacy":"unlisted",
+   "daily_limit":min(daily,len(times)) if daily>len(times) else daily,
+   "release_times":times,
+   "made_for_kids":bool(ch.get("madeForKids",False)),
+   "audience_confirmed":bool(ch.get("audienceConfirmed",False)),
+   "minimum_lead_minutes":lead,
+   "enabled":True,
+   "schedule_configured":True,
+   "_dir":None,
+   "_source":"desktop_channels",
+  })
  return state,out
 def software_access_enabled(scope):
  """1. Software access permission: valid registered scope + active license (or owner)."""
@@ -248,6 +269,7 @@ def internal_schedule_verified(row):
  # A receipt alone is not a schedule. Verify the real, isolated tenant ledger read-only.
  if row.get("mode")!="production" or row.get("state")!="READY_FOR_PUBLISH":return False
  try:
+  if production_duration_error(w.read(verified_private(w.safe_job(row["id"])/"trusted-qc.json"))):return False
   import json
   registry,tenant,sync=_duy_imports()
   uid,owners=_preparation_tenant(row["scope"],tenant,sync)
@@ -334,7 +356,7 @@ def begin_manual_batch(scope):
   plan={**plan,"manual_phase":"IN_PROGRESS"}
  return plan
 
-def reserve_daily_slots(scope,plan):
+def reserve_daily_slots(scope,plan,retry=False):
  """Reserve exactly one durable production job per eligible selected slot.
  Repeated calls reuse the same job id; one bad slot cannot cancel the other slots."""
  if not production_enabled(scope):return []
@@ -346,6 +368,9 @@ def reserve_daily_slots(scope,plan):
    with w.db() as db:
     old=db.execute("SELECT id,state FROM jobs WHERE scope=? AND slot=? AND mode='production'",(scope,slot)).fetchone()
    if old and old["state"]!="QUEUED":
+    if retry and old["state"] in w.RETRYABLE_BLOCKED_STATES:
+     retried=w.manual_retry(old["id"])
+     results.append({"slot":slot,"status":"JOB_CREATED_OR_REUSED","job_id":retried["id"],"state":retried["state"],"retried":True});continue
     results.append({"slot":slot,"status":"JOB_CREATED_OR_REUSED","job_id":old["id"],"state":old["state"]});continue
    if not item.get("eligible") or not valid_production_slot(scope,slot):
     results.append({"slot":slot,"status":"INVALID_OR_LATE_SLOT"});continue
@@ -456,6 +481,11 @@ def enqueue_verified_video(job,r,p,rec,a):
  """Save QC-verified video into tenant queue; create internal schedule ONLY if customer configured a schedule.
  Never uploads or publishes to YouTube."""
  if not production_enabled(r["scope"]):raise ValueError("PRODUCTION_GATE_CLOSED")
+ if r["mode"]=="production":
+  duration_error=production_duration_error(a)
+  if duration_error:raise ValueError(duration_error)
+  if a.get("artifact_sha256")!=rec.get("sha256") or a.get("manifest_sha256")!=rec.get("manifest_sha256"):
+   raise ValueError("QC_ARTIFACT_MISMATCH")
  registry,tenant,sync=_duy_imports()
  import release_queue as rq
  uid,owners=_preparation_tenant(r["scope"],tenant,sync)
@@ -463,6 +493,10 @@ def enqueue_verified_video(job,r,p,rec,a):
  pkg=w.read(p/"production_package.json")
  meta=pkg.get("publish_metadata") or {}
  chosen=next((t for t in (meta.get("thumbnail_variants") or []) if t.get("thumbnail_id")==meta.get("selected_thumbnail_id")),{})
+ description=str(meta.get("description") or "")
+ if contract.parallel_edit_policy(pkg):
+  chosen,_=final_thumbnail(job,chosen,None)
+  description += "\nThumbnail is AI-edited illustration; not an unaltered evidence frame."
  now_utc=dt.datetime.now(UTC)
  schedule_record=None;schedule_status="NO_CUSTOMER_SCHEDULE_CONFIGURED"
  if r["mode"]=="production" and channels:
@@ -472,6 +506,24 @@ def enqueue_verified_video(job,r,p,rec,a):
    with sqlite3.connect(str(ledger_path),timeout=10) as conn:
     existing_sched=next((x for x in rq.list_scheduled_pending(conn,tenant_id=uid) if x.get("scope")==r["scope"] and x.get("job_id")==job),None)
    if existing_sched:
+    # Retain the same reservation, but never point it at a rejected render.
+    # Only an unuploaded, tenant-bound internal reservation may be refreshed.
+    with sqlite3.connect(str(ledger_path),timeout=10) as conn:
+     conn.execute("BEGIN IMMEDIATE")
+     row=conn.execute("SELECT phase,provider_id,metadata,account,slot_at FROM release_queue WHERE k=?",(existing_sched["idempotency_key"],)).fetchone()
+     if not row or row[0]!="SCHEDULED_PENDING_RELEASE" or row[1]!="":raise ValueError("STALE_INTERNAL_SCHEDULE")
+     if "|" in r["slot"]:
+      expected_at,expected_account=r["slot"].split("|",1)
+      if row[3]!=expected_account or dt.datetime.fromisoformat(row[4])!=dt.datetime.fromisoformat(expected_at):
+       raise ValueError("INTERNAL_SCHEDULE_SLOT_MISMATCH")
+     previous=json.loads(row[2])
+     if previous.get("tenant_id")!=uid or previous.get("scope")!=r["scope"] or previous.get("job_id")!=job or previous.get("youtube_upload_called") is not False or previous.get("youtube_publish_called") is not False:
+      raise ValueError("UNSAFE_INTERNAL_SCHEDULE_REFRESH")
+     if previous.get("artifact_sha256")!=rec["sha256"]:
+      previous.update(title=str(meta.get("selected_title") or ""),description=description,
+       thumbnail_id=chosen.get("thumbnail_id"),thumbnail_sha256=chosen.get("file_sha256"),
+       artifact_sha256=rec["sha256"],qc_schema_version=a.get("schema_version"))
+      conn.execute("UPDATE release_queue SET metadata=? WHERE k=?",(json.dumps(previous,ensure_ascii=False),existing_sched["idempotency_key"]))
     schedule_record={**existing_sched,"created":False,"youtube_upload_called":False,"youtube_publish_called":False}
     schedule_status="SCHEDULED_PENDING_RELEASE"
   if schedule_record is None:
@@ -493,7 +545,7 @@ def enqueue_verified_video(job,r,p,rec,a):
       when=slot_dt,
       metadata={
        "title":str(meta.get("selected_title") or ""),
-       "description":str(meta.get("description") or ""),
+       "description":description,
        "thumbnail_id":chosen.get("thumbnail_id"),
        "thumbnail_sha256":chosen.get("file_sha256"),
        "artifact_sha256":rec["sha256"],
@@ -516,6 +568,7 @@ def enqueue_verified_video(job,r,p,rec,a):
   "video_id":pkg.get("video_id"),
   "title":meta.get("selected_title"),
   "artifact_sha256":rec["sha256"],
+  "thumbnail_id":chosen.get("thumbnail_id"),"thumbnail_sha256":chosen.get("file_sha256"),
   "manifest_sha256":rec["manifest_sha256"],
   "qc_schema_version":a.get("schema_version"),
   "queued_at":now_utc.isoformat(),
@@ -568,7 +621,10 @@ def return_for_fix(job,report,stage):
  stamp=__import__("datetime").datetime.now().strftime("%Y%m%d-%H%M%S")
  box=p/"rejected"/stamp;box.mkdir(parents=True,mode=0o700)
  import shutil
- keep=["edit_plan.json","render-receipt.json","qc-report.json","trusted-qc.json","verified-qc-receipt.json"]+[x.name for x in p.glob("final-*.mp4")]+[x.name for x in p.glob("render-*")]
+ keep=["edit_plan.json","render-receipt.json","qc-report.json","trusted-qc.json","verified-qc-receipt.json","thumbnail-final.json","thumbnail-ai.jpg","thumbnail-error.json"]+[x.name for x in p.glob("final-*.mp4")]+[x.name for x in p.glob("render-*")]
+ if any("PRODUCTION_DURATION_TARGET_NOT_MET:" in str(f.get("check")) for f in report.get("failures",[])):
+  if any((p/name).exists() for name in ("duy-stage-receipt.json","duy-upload-receipt.json","published-receipt.json")):raise ValueError("DURATION_REWORK_REQUIRES_UPLOAD_RECONCILIATION")
+  keep+=["duy-queue-receipt.json","duy-release-receipt.json"]
  if "Trang" in owners:keep+=["production_package.json","admission.json","candidate-package.json","assets"]
  for name in keep:
   src=p/name
@@ -583,7 +639,25 @@ def process(job,stage):
    report=run_qc(job)
    if report.get("decision")!="APPROVE_FOR_PUBLISH":return return_for_fix(job,report,stage)
    _,rec,a,*_=verified_qc_bundle(job)
+   if r["mode"]=="production":
+    duration_error=production_duration_error(a)
+    if duration_error:
+     if duration_error=="PRODUCTION_DURATION_NOT_VERIFIED":
+      return w.move(job,"BLOCKED_QC",duration_error,source=stage)
+     # Reuse the existing bounded replan path, preserving rejected media.
+     attempt=w.plan_attempts(job)+1
+     w.jsonwrite(p/"plan-attempts.json",{"attempts":attempt,"stage":stage,"reason":duration_error,"updated":w.now()})
+     w.reject_plan(job,stage,duration_error,attempt)
+     if attempt>w.PLAN_ATTEMPT_LIMIT:
+      return w.move(job,"BLOCKED_QC","ESCALATED_AFTER_DURATION_REWORK:"+duration_error,source=stage)
+     return return_for_fix(job,{"failures":[{"owner":"Huy","check":duration_error}]},stage)
    w.jsonwrite(p/"verified-qc-receipt.json",{"manifest_sha256":rec["manifest_sha256"],"artifact_sha256":rec["sha256"],"qc":a["qc"],"checked_at":time.time()})
+   if contract.parallel_edit_policy(w.read(p/"production_package.json")):
+    import thumbnail_workflow
+    try:thumbnail_workflow.verified(job)
+    except (ValueError,OSError):
+     thumbnail_workflow.prepare(job)
+     return w.move(job,"WAITING_THUMBNAIL","QC_VERIFIED_THUMBNAIL_REQUIRED",artifact=rec["sha256"],source=stage)
    if r["mode"]=="preview":
     if production_enabled(r["scope"]):
      enqueue_verified_video(job,r,p,rec,a)
@@ -596,10 +670,24 @@ def process(job,stage):
    detail=str(e).strip()
    reason=(f"{type(e).__name__}:{detail}" if detail else type(e).__name__)[:300]
    return w.move(job,"BLOCKED_QC",reason,source=stage)
+ if stage=="WAITING_THUMBNAIL":
+  if not (p/"thumbnail-final.json").is_file():return r
+  try:
+   _,rec,a,*_=verified_qc_bundle(job)
+   import thumbnail_workflow
+   thumbnail_workflow.verified(job)
+   if r["mode"]=="production" or production_enabled(r["scope"]):
+    enqueue_verified_video(job,r,p,rec,a)
+   return w.move(job,"PREVIEW_READY" if r["mode"]=="preview" else "READY_FOR_PUBLISH","VERIFIED_AI_THUMBNAIL",artifact=rec["sha256"],source=stage)
+  except (OSError,ValueError,KeyError) as error:
+   return w.move(job,"BLOCKED_QC","THUMBNAIL_VERIFY:"+str(error)[:200],source=stage)
  if r["mode"]!="production" or not production_enabled(r["scope"]):
   if stage=="READY_FOR_PUBLISH":return w.move(job,"BLOCKED_RUNTIME","PRODUCTION_GATE_CLOSED",source=stage)
   # Already staged jobs are not resubmitted. Monitor actual provider result.
  if stage=="READY_FOR_PUBLISH":
+  try:duration_error=production_duration_error(w.read(verified_private(p/"trusted-qc.json")))
+  except (OSError,ValueError,TypeError,KeyError):duration_error="PRODUCTION_DURATION_NOT_VERIFIED"
+  if duration_error:return w.move(job,"BLOCKED_QC",duration_error,source=stage)
   # Preparation jobs do not carry a live account/slot, even when live mode is enabled.
   if not live_publish_stage_enabled() or "|" not in r["slot"]:
    if not (p/"duy-queue-receipt.json").is_file():

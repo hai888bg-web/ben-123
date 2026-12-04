@@ -4,7 +4,12 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { bestEffort } from "@rakazo/logging";
-export const htgBridgeRoot = () => process.env.HTG_BRIDGE_ROOT || "/data/htg-bridge";
+export const htgBridgeRoot = () => {
+  const configured = process.env.HTG_BRIDGE_ROOT?.trim();
+  if (configured) return path.resolve(configured);
+  const dataDir = process.env.DATA_DIR?.trim();
+  return dataDir ? path.join(path.resolve(dataDir), "htg-bridge") : "/data/htg-bridge";
+};
 /** Trusted administrator Worker transport. No public ingress and no model-facing credentials. */
 export const htgRemoteBridgeEnabled = () => Boolean(process.env.HTG_BRIDGE_REMOTE_URL?.trim());
 async function htgRemoteRequest(route: string, method = "GET", value?: unknown) {
@@ -33,7 +38,7 @@ async function htgRemoteRequest(route: string, method = "GET", value?: unknown) 
 }
 export async function htgRemoteRead(dir: string, name: string, max: number) {
   if (
-    !["scopes", "status", "wakeups", "wake-receipts", "requests", "receipts"].includes(dir) ||
+    !["scopes", "status", "wakeups", "wake-receipts", "requests", "receipts", "thumbnail-inputs", "thumbnail-claims"].includes(dir) ||
     !/^[a-z0-9_-]+\.json$/i.test(name) ||
     !Number.isInteger(max) ||
     max < 1 ||
@@ -53,7 +58,7 @@ export async function htgRemoteList(dir: string): Promise<string[]> {
   return result;
 }
 export async function htgRemoteWrite(dir: string, name: string, value: unknown) {
-  if (!["requests", "wake-receipts"].includes(dir) || !/^[a-z0-9_-]+\.json$/i.test(name))
+  if (!["requests", "wake-receipts", "thumbnail-claims"].includes(dir) || !/^[a-z0-9_-]+\.json$/i.test(name))
     throw Error("INVALID_BRIDGE_PATH");
   return htgRemoteRequest("v1/write/" + dir + "/" + name, "POST", value);
 }
@@ -69,7 +74,7 @@ export const htgScopeKey = (userId: string, spaceId: string) => {
 export async function htgRead(dir: string, name: string, max = 300_000) {
   if (
     !/^[a-z0-9_-]+\.json$/i.test(name) ||
-    !["scopes", "status", "wakeups", "wake-receipts", "receipts"].includes(dir)
+    !["scopes", "status", "wakeups", "wake-receipts", "receipts", "thumbnail-inputs", "thumbnail-claims"].includes(dir)
   )
     throw Error("INVALID_BRIDGE_PATH");
   if (htgRemoteBridgeEnabled()) return htgRemoteRead(dir, name, max);
@@ -102,7 +107,7 @@ export type HtgNativeScope = {
   wakeups?: {
     enabled: boolean;
     after: number;
-    previewRoutineId: string;
+    previewRoutineId?: string;
     productionRoutineId: string;
   };
 };
@@ -139,10 +144,11 @@ export async function htgEnrolledRoutine(
     )
       return false;
     const s = await getHtgNativeScope(htgScopeKey(run.userId, run.spaceId));
+    const enrolledIds = [s.wakeups?.previewRoutineId, s.wakeups?.productionRoutineId].filter(
+      (id): id is string => typeof id === "string" && id.length > 0,
+    );
     return (
-      s.wakeups?.enabled === true &&
-      s.bots[run.botId] === "Sỹ" &&
-      [s.wakeups.previewRoutineId, s.wakeups.productionRoutineId].includes(routine.id)
+      s.wakeups?.enabled === true && s.bots[run.botId] === "Sỹ" && enrolledIds.includes(routine.id)
     );
   } catch {
     return false;

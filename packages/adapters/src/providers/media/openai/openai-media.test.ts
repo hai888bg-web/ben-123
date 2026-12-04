@@ -36,6 +36,18 @@ function setup(...responses: Response[]) {
 }
 
 describe("images API media generation", () => {
+  it("sends the actual reference bytes to the image edits endpoint", async () => {
+    const { fetch, provider } = setup(json(image(PNG)));
+    const reference = new Uint8Array(JPEG);
+    await provider.editImage({ prompt: "sharpen", reference, aspectRatio: "16:9" }, context);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe("https://images.example.test/v1/images/edits");
+    expect(init?.body).toBeInstanceOf(FormData);
+    const form = init?.body as FormData;
+    expect(form.get("prompt")).toBe("sharpen");
+    expect(new Uint8Array(await (form.get("image") as Blob).arrayBuffer())).toEqual(reference);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it("sends one generation request and returns the inline image", async () => {
     const { fetch, provider } = setup(json(image(PNG)));
     expect(await provider.generateImage({ prompt: " draw " }, context)).toEqual({

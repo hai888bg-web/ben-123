@@ -42,6 +42,9 @@ def admit(job):
     store = tenant / "assets"
 
     package = w.read(candidate)
+    if w.policy_revision(job)>=3 and package.get("config_revision")!=3:raise ValueError("WORKFLOW_POLICY_REVISION_MISMATCH")
+    from source_policy import validate_sources
+    validate_sources(package.get("sources"), revision=package.get("config_revision",2))
     package_hash = w.digest(candidate)
     scripts_dir = str(w.RUNTIME / "scripts")
     if scripts_dir not in sys.path:

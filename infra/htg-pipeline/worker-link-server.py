@@ -12,8 +12,8 @@ if len(TOKEN) < 32:
 PORT = int(os.environ.get("HTG_BRIDGE_PORT", "18771"))
 HEX_FILE = re.compile(r"[0-9a-f]{64}\.json\Z")
 UUID_FILE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json\Z")
-DIRS = {"scopes", "status", "wakeups", "wake-receipts", "requests", "receipts"}
-WRITABLE = {"requests", "wake-receipts"}
+DIRS = {"scopes", "status", "wakeups", "wake-receipts", "requests", "receipts", "thumbnail-inputs", "thumbnail-claims"}
+WRITABLE = {"requests", "wake-receipts", "thumbnail-claims"}
 LISTABLE = {"wakeups", "wake-receipts"}
 MAX = 2_000_000
 
@@ -55,8 +55,9 @@ def write_file(directory, name, raw):
         raise ValueError("identity mismatch")
     if directory == "requests":
         required = {"request_id", "action", "botId", "spaceId", "userId", "runId"}
-        if not required.issubset(value) or value["action"] not in {"start", "preview", "package", "plan", "analysis"}:
+        if not required.issubset(value) or value["action"] not in {"start", "preview", "package", "plan", "analysis", "warehouse", "retry", "reject", "cancel", "thumbnail_result"}:
             raise ValueError("invalid request")
+    if directory == "thumbnail-claims": (ROOT / directory).mkdir(mode=0o700, exist_ok=True)
     dfd = open_dir(directory)
     tmp = "." + uuid.uuid4().hex + ".tmp"
     try:

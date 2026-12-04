@@ -23,9 +23,11 @@ const JOB = /^htg-[0-9a-f]{32}$/;
 export const HTG_DISPATCH_STATES = new Set([
   "QUEUED",
   "RESEARCHING",
+  "ASSET_READY",
   "WAITING_EDIT_PLAN",
   "RETRY_WAIT",
   "QC",
+  "WAITING_THUMBNAIL",
   "READY_FOR_PUBLISH",
   "UPLOADING",
   "UPLOADED_UNLISTED",
@@ -41,6 +43,14 @@ export const HTG_DISPATCH_STATES = new Set([
   "MISSED",
 ]);
 
+const ACTIVE_OR_WAITING_RUN_STATUSES = new Set([
+  "queued",
+  "leased",
+  "running",
+  "waiting_input",
+  "waiting_takeover",
+]);
+
 export const htgPromptFor = (job: string, state: string, mode: string): string => {
   const normal =
     "Đây là sự kiện thật do HTG worker phát, không phải yêu cầu tạo job mới. Chỉ dùng htg_job_status kiểm chứng đúng job " +
@@ -53,37 +63,61 @@ export const htgPromptFor = (job: string, state: string, mode: string): string =
   if (state === "QUEUED") {
     return (
       normal +
-      "Nếu còn QUEUED, dùng htg_job_status theo dõi worker nhặt sang RESEARCHING; tuyệt đối không tạo thêm job trùng."
+      "Nếu còn QUEUED, dùng htg_job_status xác nhận worker nhặt sang RESEARCHING rồi kết thúc lượt ngay; tuyệt đối không tạo thêm job trùng."
     );
   }
   if (state === "RESEARCHING") {
     return (
       normal +
-      "Nếu còn RESEARCHING, giao Trang đúng một lần qua message_bot với job_id, dùng kho nguồn được xác minh và nộp candidate package; nếu thiếu kho quyền, báo chặn, không bịa nguồn."
+      "Nếu còn RESEARCHING, giao Trang hỏi Duy tổng quota ngày, đọc parallel_stock, tải các nguồn đủ quyền 15–30 phút song song theo download_missing. Revision 3 tự cấp nguyên liệu FIFO ngay khi đủ; không đợi cả lô và không nộp lại package đã được cấp; nếu thiếu kho quyền, báo chặn, không bịa nguồn. Sau khi gọi message_bot, báo ngắn trạng thái và kết thúc lượt ngay (không giữ phiên chờ)."
+    );
+  }
+  if (state === "ASSET_READY") {
+    return (
+      normal +
+      "Nguyên liệu đã sẵn sàng (ASSET_READY): kiểm tra admission và tiến độ worker nhặt sang ANALYZING qua htg_job_status; không tạo job trùng và kết thúc lượt ngay sau khi báo ngắn trạng thái."
     );
   }
   if (state === "WAITING_EDIT_PLAN") {
     return (
       normal +
-      "Nếu còn WAITING_EDIT_PLAN, giao Huy đúng một lần qua message_bot với job_id; Huy lấy biên nhận analysis thật, nộp edit plan, không giả render."
+      "Nếu còn WAITING_EDIT_PLAN, giao Huy đúng một lần qua message_bot với job_id; Huy dùng skill bodycam-htgroup trực tiếp, lấy biên nhận analysis thật, nộp edit plan, không giả render. Sau khi gọi message_bot, báo ngắn trạng thái và kết thúc lượt ngay (không giữ phiên chờ)."
     );
   }
   if (state === "RETRY_WAIT") {
     return (
       normal +
-      "Nếu còn RETRY_WAIT, kiểm tra retry_stage và wake_at trong htg_job_status; hệ thống đang tự thử lại tối đa 5 lần (mỗi 30 giây), không tạo job mới hoặc giao lại thủ công."
+      "Nếu còn RETRY_WAIT, kiểm tra retry_stage và wake_at trong htg_job_status; hệ thống đang tự thử lại tối đa 5 lần (mỗi 30 giây), không tạo job mới hoặc giao lại thủ công, kết thúc lượt ngay."
+    );
+  }
+  if (state === "WAITING_THUMBNAIL") {
+    return (
+      normal +
+      "Nếu còn WAITING_THUMBNAIL, gọi htg_job_submit action thumbnail với job_id đúng một lần. API ảnh chỉnh sửa từ khung hình video thật; không dùng tạo ảnh từ văn bản. Đọc biên nhận, kết thúc lượt; không giao Duy trước khi thumbnail được xác minh."
     );
   }
   if (state === "QC") {
     return (
       normal +
-      "Nếu còn QC, kiểm tra biên nhận và thiếu gì ở cổng kiểm định độc lập; không tự ký chứng thư."
+      "Nếu còn QC, kiểm tra biên nhận và thiếu gì ở cổng kiểm định độc lập trong htg_job_status; không tự ký chứng thư và kết thúc lượt ngay."
     );
   }
-  if (state === "READY_FOR_PUBLISH" || state === "UPLOADING" || state === "UPLOADED_UNLISTED") {
+  if (state === "READY_FOR_PUBLISH") {
     return (
       normal +
-      "Kiểm tra duy_stage, duy_upload và release_status trong htg_job_status để theo dõi tiến độ bàn giao và tải lên của Duy; không tự upload, không tự đổi lịch đăng."
+      "Kiểm tra production_evidence (duration_seconds, production_target_met, missing_seconds) tách khỏi QC kỹ thuật, cùng duy_stage, duy_upload, release_status và internal_schedule_verified trong htg_job_status. Nếu thiếu thời lượng, báo số giây thiếu cho Sỹ quyết định bổ sung; không coi QC PASS là nghiệm thu mục tiêu và không tự hủy lịch. Nếu đã đạt mục tiêu và chưa hoàn tất bàn giao/xác minh lịch cho job này, giao Duy đúng một lần qua message_bot kèm job_id để Duy xử lý lịch nội bộ (SCHEDULED_PENDING_RELEASE hoặc xuất bản chỉ khi được phép; không tự đổi lịch hay vượt khóa xuất bản). Sau khi gọi message_bot, báo ngắn trạng thái và kết thúc lượt ngay để hệ thống tự đánh thức khi Duy xong."
+    );
+  }
+  if (state === "UPLOADING" || state === "UPLOADED_UNLISTED") {
+    return (
+      normal +
+      "Kiểm tra duy_stage, duy_upload, release_status và internal_schedule_verified trong htg_job_status để theo dõi tiến độ của Duy; không gửi trùng message_bot cho Duy, không tự upload hay tự đổi lịch. Nếu job đã hoàn tất bàn giao/lịch, báo kết quả từ biên nhận và kết thúc; không ghi vào MEMORY.md."
+    );
+  }
+  if (state === "PUBLISHED" || state === "PREVIEW_READY") {
+    return (
+      normal +
+      "Kiểm tra htg_job_status và biên nhận thật để tổng kết ngắn gọn kết quả, video và trạng thái lịch đăng; không ghi trạng thái hay lỗi job vào MEMORY.md."
     );
   }
   if (state === "MISSED") {
@@ -130,12 +164,47 @@ async function receipt(key: string, data: unknown) {
   }
 }
 
-export async function dispatchOne(prisma: PrismaClient, jobs: JobPublisher, key: string) {
+type WakeReceipt = {
+  key?: string;
+  at?: number;
+  status?: string;
+  run_id?: string;
+  recovery_attempt?: number;
+};
+
+async function readWakeReceipt(key: string): Promise<WakeReceipt | null> {
+  try {
+    const raw = (await htgRead("wake-receipts", key + ".json", 8192)) as WakeReceipt;
+    return raw && typeof raw === "object" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export type DispatchOutcome = "settled" | "pending";
+
+const toEpochSeconds = (ts: number): number => (ts > 1e11 ? ts / 1000 : ts);
+
+export async function dispatchOne(
+  prisma: PrismaClient,
+  jobs: JobPublisher,
+  key: string,
+): Promise<DispatchOutcome> {
+  const existingReceipt = await readWakeReceipt(key);
+  if (
+    existingReceipt?.status === "SKIPPED_STALE" ||
+    existingReceipt?.status === "SKIPPED_UNKNOWN_SCOPE" ||
+    existingReceipt?.status === "RUN_COMPLETED" ||
+    existingReceipt?.status === "RECOVERY_EXHAUSTED"
+  ) {
+    return "settled";
+  }
+
   let e: Awaited<ReturnType<typeof htgRead>>;
   try {
     e = await htgRead("wakeups", key + ".json", 8192);
   } catch {
-    return;
+    return "pending";
   }
   if (
     e.version !== 1 ||
@@ -150,21 +219,36 @@ export async function dispatchOne(prisma: PrismaClient, jobs: JobPublisher, key:
     !Number.isInteger(e.attempt) ||
     e.attempt < 0
   ) {
-    return;
+    return "settled";
   }
   if (
     createHash("sha256")
       .update([e.scope, e.job_id, e.seq, e.state, e.mode].join("|"))
       .digest("hex") !== key
   ) {
-    return;
+    return "settled";
   }
-  const s = await getHtgNativeScope(e.scope);
+  let s: Awaited<ReturnType<typeof getHtgNativeScope>>;
+  try {
+    s = await getHtgNativeScope(e.scope);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      await receipt(key, { status: "SKIPPED_UNKNOWN_SCOPE" });
+      return "settled";
+    }
+    throw err;
+  }
   const cfg = s.wakeups;
-  if (!cfg?.enabled || e.at < cfg.after) return;
+  if (
+    !cfg?.enabled ||
+    !Number.isFinite(cfg.after) ||
+    toEpochSeconds(e.at) < toEpochSeconds(cfg.after)
+  ) {
+    return "settled";
+  }
   const snap = await htgRead("status", e.scope + ".json", 512_000);
   if (typeof snap.worker_heartbeat !== "number" || Date.now() / 1000 - snap.worker_heartbeat > 90) {
-    return;
+    return "pending";
   }
   const current = snap.jobs?.find((x: { id: string }) => x.id === e.job_id);
   if (
@@ -174,25 +258,77 @@ export async function dispatchOne(prisma: PrismaClient, jobs: JobPublisher, key:
     current.attempt !== e.attempt
   ) {
     await receipt(key, { status: "SKIPPED_STALE" });
-    return;
+    return "settled";
   }
+
+  if (existingReceipt?.status?.startsWith("DENIED_")) {
+    if (typeof existingReceipt.at === "number" && Date.now() / 1000 - existingReceipt.at < 30) {
+      return "pending";
+    }
+  }
+
+  let recoveryAttempt = 0;
+  if (existingReceipt?.status === "RUN_COMMITTED" && typeof existingReceipt.run_id === "string") {
+    const existingRun =
+      typeof prisma.run?.findUnique === "function"
+        ? await prisma.run.findUnique({
+            where: { id: existingReceipt.run_id },
+            select: { id: true, status: true },
+          })
+        : await prisma.run.findFirst({
+            where: { id: existingReceipt.run_id },
+            select: { id: true, status: true },
+          });
+    if (existingRun && ACTIVE_OR_WAITING_RUN_STATUSES.has(existingRun.status)) {
+      if (existingRun.status === "queued") await wakeRun(jobs, existingRun.id);
+      return "pending";
+    }
+    if (existingRun?.status === "completed") {
+      await receipt(key, { status: "RUN_COMPLETED", run_id: existingRun.id });
+      return "settled";
+    }
+    const prevRecovery =
+      typeof existingReceipt.recovery_attempt === "number" &&
+      Number.isInteger(existingReceipt.recovery_attempt) &&
+      existingReceipt.recovery_attempt >= 0
+        ? existingReceipt.recovery_attempt
+        : 0;
+    if (prevRecovery >= 3) {
+      await receipt(key, {
+        status: "RECOVERY_EXHAUSTED",
+        run_id: existingReceipt.run_id,
+        recovery_attempt: prevRecovery,
+      });
+      return "settled";
+    }
+    recoveryAttempt = prevRecovery + 1;
+  }
+
   if (e.mode === "production" && !snap.production_enabled) {
     await receipt(key, { status: "DENIED_PRODUCTION_GATE" });
-    return;
+    return "pending";
   }
   const sy = Object.keys(s.bots).find((x) => s.bots[x] === "Sỹ");
-  if (!sy) return;
-  const routineId = e.mode === "preview" ? cfg.previewRoutineId : cfg.productionRoutineId;
+  if (!sy) return "pending";
+  const routineId =
+    e.mode === "preview"
+      ? cfg.previewRoutineId || cfg.productionRoutineId
+      : cfg.productionRoutineId;
+  if (!routineId) {
+    await receipt(key, { status: "DENIED_ROUTINE" });
+    return "pending";
+  }
   const routine = await prisma.routine.findFirst({
     where: { id: routineId, userId: s.userId, spaceId: s.spaceId, botId: sy },
     select: {
       id: true,
       active: true,
+      updatedAt: true,
       modelProvider: true,
       modelId: true,
       thinkingLevel: true,
       bot: { select: { archivedAt: true, thread: { select: { id: true } } } },
-      space: { select: { organizationId: true, deletingAt: true } },
+      space: { select: { organizationId: true, deletingAt: true, pausedAt: true } },
     },
   });
   if (
@@ -200,10 +336,77 @@ export async function dispatchOne(prisma: PrismaClient, jobs: JobPublisher, key:
     routine.bot.archivedAt ||
     !routine.bot.thread ||
     routine.space.deletingAt ||
-    (e.mode === "production" && !routine.active)
+    routine.space.pausedAt
   ) {
     await receipt(key, { status: "DENIED_ROUTINE" });
-    return;
+    return "pending";
+  }
+  if (e.mode === "production" && !routine.active) {
+    const inManualBatch =
+      Array.isArray(snap.manual_plan?.slots) &&
+      snap.manual_plan.slots.some(
+        (sl: { job_id?: unknown; job_slot?: unknown }) =>
+          (typeof sl.job_id === "string" && sl.job_id === e.job_id) ||
+          (typeof current.slot === "string" && sl.job_slot === current.slot),
+      );
+    if (!inManualBatch) {
+      const hasRoutineUpdateAfter = async (since: Date | null | undefined): Promise<boolean> => {
+        if (!(since instanceof Date)) return false;
+        if (routine.updatedAt instanceof Date && routine.updatedAt.getTime() > since.getTime()) {
+          return true;
+        }
+        if (typeof prisma.event?.findFirst !== "function") return false;
+        const updated = await prisma.event.findFirst({
+          where: {
+            spaceId: s.spaceId,
+            botId: sy,
+            type: "routine.updated",
+            createdAt: { gt: since },
+            payload: { path: ["routineId"], equals: routine.id },
+          },
+          select: { id: true },
+        });
+        return Boolean(updated);
+      };
+
+      const activeRun = await prisma.run.findFirst({
+        where: {
+          routineId,
+          userId: s.userId,
+          spaceId: s.spaceId,
+          status: { in: [...ACTIVE_OR_WAITING_RUN_STATUSES] },
+        },
+        orderBy: [{ createdAt: "desc" }],
+        select: { id: true, createdAt: true },
+      });
+      const activeAuthorized = activeRun
+        ? !(await hasRoutineUpdateAfter(activeRun.createdAt))
+        : false;
+
+      let manualAuthorized = false;
+      if (!activeAuthorized) {
+        const manualRun = await prisma.run.findFirst({
+          where: {
+            routineId,
+            userId: s.userId,
+            spaceId: s.spaceId,
+            clientNonce: { startsWith: `routine-run:${s.userId}:htg-daily:` },
+          },
+          orderBy: [{ createdAt: "desc" }],
+          select: { id: true, status: true, createdAt: true },
+        });
+        const manualValid =
+          Boolean(manualRun) && manualRun?.status !== "failed" && manualRun?.status !== "cancelled";
+        manualAuthorized = manualValid
+          ? !(await hasRoutineUpdateAfter(manualRun?.createdAt))
+          : false;
+      }
+
+      if (!activeAuthorized && !manualAuthorized) {
+        await receipt(key, { status: "DENIED_ROUTINE" });
+        return "pending";
+      }
+    }
   }
   const member = await prisma.spaceMember.findFirst({
     where: { spaceId: s.spaceId, userId: s.userId, organizationId: routine.space.organizationId },
@@ -233,9 +436,9 @@ export async function dispatchOne(prisma: PrismaClient, jobs: JobPublisher, key:
       });
   if (!member || (!lic && !owner) || !(await employeeWorkflowAccountAllowed(prisma, s))) {
     await receipt(key, { status: "DENIED_LICENSE" });
-    return;
+    return "pending";
   }
-  const nonce = "htg-state:" + key;
+  const nonce = recoveryAttempt > 0 ? `htg-state:${key}:r${recoveryAttempt}` : `htg-state:${key}`;
   const find = () =>
     prisma.run.findFirst({
       where: { spaceId: s.spaceId, clientNonce: nonce, userId: s.userId, botId: sy, routineId },
@@ -253,7 +456,8 @@ export async function dispatchOne(prisma: PrismaClient, jobs: JobPublisher, key:
             userId: s.userId,
             spaceId: s.spaceId,
             botId: sy,
-            ...(e.mode === "production" ? { active: true } : {}),
+            bot: { archivedAt: null },
+            space: { deletingAt: null, pausedAt: null },
           },
           select: { id: true },
         });
@@ -306,8 +510,21 @@ export async function dispatchOne(prisma: PrismaClient, jobs: JobPublisher, key:
       if (!run) throw error;
     }
   }
+  if (run.status === "completed") {
+    await receipt(key, {
+      status: "RUN_COMPLETED",
+      run_id: run.id,
+      ...(recoveryAttempt > 0 ? { recovery_attempt: recoveryAttempt } : {}),
+    });
+    return "settled";
+  }
   if (run.status === "queued") await wakeRun(jobs, run.id);
-  await receipt(key, { status: "RUN_COMMITTED", run_id: run.id });
+  await receipt(key, {
+    status: "RUN_COMMITTED",
+    run_id: run.id,
+    ...(recoveryAttempt > 0 ? { recovery_attempt: recoveryAttempt } : {}),
+  });
+  return "pending";
 }
 
 export function startHtgNativeDispatch(
@@ -316,20 +533,35 @@ export function startHtgNativeDispatch(
   signal: AbortSignal,
 ) {
   const root = htgBridgeRoot();
+  const settledKeys = new Set<string>();
+  let cursor = 0;
+  const batchSize = 50;
   const task = (async () => {
     while (!signal.aborted) {
       try {
         const list = (dir: string) =>
           htgRemoteBridgeEnabled() ? htgRemoteList(dir) : readdir(path.join(root, dir));
-        const [items, acks] = await Promise.all([list("wakeups"), list("wake-receipts")]);
-        const seen = new Set(acks);
-        for (const f of items
-          .filter((x) => x.endsWith(".json") && KEY.test(x.slice(0, -5)) && !seen.has(x))
-          .sort()
-          .slice(0, 20)) {
+        const items = await list("wakeups");
+        const unsettled = items
+          .filter(
+            (x) =>
+              x.endsWith(".json") && KEY.test(x.slice(0, -5)) && !settledKeys.has(x.slice(0, -5)),
+          )
+          .sort();
+        const count = Math.min(batchSize, unsettled.length);
+        const start = unsettled.length > 0 ? cursor % unsettled.length : 0;
+        const batch: string[] = [];
+        for (let i = 0; i < count; i++) {
+          const item = unsettled[(start + i) % unsettled.length];
+          if (item) batch.push(item);
+        }
+        cursor = unsettled.length > 0 ? (start + count) % unsettled.length : 0;
+        for (const f of batch) {
           if (signal.aborted) break;
+          const key = f.slice(0, -5);
           try {
-            await dispatchOne(prisma, jobs, f.slice(0, -5));
+            const outcome = await dispatchOne(prisma, jobs, key);
+            if (outcome === "settled") settledKeys.add(key);
           } catch (error) {
             getLogger().error("htg native dispatch failed", error);
           }

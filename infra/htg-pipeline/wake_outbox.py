@@ -4,9 +4,11 @@ import workflow as w
 STATES={
  "QUEUED",
  "RESEARCHING",
+ "ASSET_READY",
  "WAITING_EDIT_PLAN",
  "RETRY_WAIT",
  "QC",
+ "WAITING_THUMBNAIL",
  "READY_FOR_PUBLISH",
  "UPLOADING",
  "UPLOADED_UNLISTED",
@@ -27,7 +29,8 @@ def emit(scope,cfg):
  after=c.get("after")
  if type(after) not in (float,int) or not math.isfinite(after) or after<0:return
  out=w.BRIDGE/"wakeups"
- if out.is_symlink() or not out.is_dir():return
+ if out.is_symlink() or (out.exists() and not out.is_dir()):return
+ out.mkdir(mode=0o700,parents=True,exist_ok=True)
  from publisher_bridge import production_enabled
  allow_production=production_enabled(scope)
  with w.db() as db:

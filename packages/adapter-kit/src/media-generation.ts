@@ -29,6 +29,11 @@ export interface MediaGenerationProvider {
   /** Which of `prices` are the model's published price; the others stand in for a model it does not list. */
   readonly pricesListed?: { image: boolean; video: boolean };
   generateImage(input: MediaGenerationInput, context: AdapterContext): Promise<GeneratedMedia>;
+  /** Optional reference-image editing; never substitute a text-only generation. */
+  editImage?(
+    input: MediaGenerationInput & { reference: Uint8Array },
+    context: AdapterContext,
+  ): Promise<GeneratedMedia>;
   generateVideo(input: MediaGenerationInput, context: AdapterContext): Promise<MediaVideoJob>;
   pollVideo(id: string, context: AdapterContext): Promise<MediaVideoJob>;
 }

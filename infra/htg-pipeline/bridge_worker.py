@@ -3,6 +3,7 @@ import hashlib,json,os,pathlib,re,sqlite3,time,uuid
 import workflow as w
 import scope_registry as sr
 import package_builder
+import contract
 import sys as _sys
 _sys.path.insert(0,str(w.RUNTIME/"scripts"))
 ROOT=w.BRIDGE
@@ -15,8 +16,8 @@ PLAN_RULES={
  "model":"Pick the beats that carry the case: the strongest exchange, the moment it turns, the outcome. Drop the waiting, the procedure, the repetition.",
  "boundaries":"Prefer gaps listed in cut_points. If none is near, a bounded timestamp cut is allowed with a warning; do not stop the job for this.",
  "length":"One kept stretch may not run longer than 180 seconds, so no unlicensed run goes past three minutes.",
- "ratio":"New production package revision 2 keeps 20–40% of EACH original source; 20–25 minute programme, footage share 50–85%. Under target means continue planning or obtain verified sources via Trang; never loop or pad. Historic revision 1 only retains its prior policy.",
- "outro":"Outro closing card defaults to ~15 seconds (12–18 seconds accepted).",
+ "ratio":"Revisions 2–3 keep 20–40% of EACH original source; total duration follows programme_budget, footage share 50–85%. Under target means continue planning or obtain verified sources via Trang; never loop or pad. Historic revision 1 only retains its prior policy.",
+ "outro":"Revision 3: exactly 240 seconds after 20–25 minutes of main programme. Older revisions: 12–18 seconds.",
  "commentary":"Write factual commentary for each source. Use multiple segments when necessary: commentary can be a list of {text, bed_start} objects; each bed is at most 240 seconds. Cover the verified context and avoid filler or invented facts. Aim for the actual package budget; advisory warnings are not the target.",
  "bed":"Choose bed_start within that source with room for the measured narration. If close to the end, the renderer can move the whole bed earlier to fit real audio; it never cuts speech or loops footage.",
  "evidence":"evidence_refs use transcript:<source_id>@<line_index> or ocr:<source_id>@<frame_index> (recommended >=2 per source; fewer emits a non-blocking warning).",
@@ -231,13 +232,14 @@ def write_plan_warnings(job,plan,warnings):
   if code not in tolerated:tolerated.append(code)
  w.jsonwrite(path,{"at":time.time(),"warnings":merged,"tolerated":tolerated})
 
-def film_policy(total,raw):
+def film_policy(total,raw,package=None):
  """Duration and footage-share deviations are warnings; keep the tolerance as a severity marker."""
  c=plan_contract();out=[]
  if total<=0 or raw<=0:raise ValueError("INVALID_PROGRAMME_DURATION")
- state=c.classify(total,c.MIN_SECONDS,c.MAX_SECONDS,c.DURATION_TOLERANCE)
+ minimum,maximum=c.programme_limits(package or {})
+ state=c.classify(total,minimum,maximum,c.DURATION_TOLERANCE)
  if state!="ok":
-  out.append(f"FINAL_DURATION_WARN: {total:.1f}s, target {c.MIN_SECONDS}-{c.MAX_SECONDS}, "+("within" if state=="warn" else "outside")+f" ±{c.DURATION_TOLERANCE:.0%} tolerance")
+  out.append(f"FINAL_DURATION_WARN: {total:.1f}s, target {minimum}-{maximum}, "+("within" if state=="warn" else "outside")+f" ±{c.DURATION_TOLERANCE:.0%} tolerance")
  share=raw/total
  state=c.classify_points(share,.50,.85,c.RATIO_TOLERANCE)
  if state!="ok":
@@ -284,7 +286,7 @@ def validate_plan_with_tolerance(plan,package,package_hash,sources,total,raw):
  c=plan_contract()
  try:c.validate_plan(plan,package,package_hash,sources)
  except c.Blocked as error:raise ValueError("PLAN_REJECTED:"+str(error))
- return film_policy(total,raw)
+ return film_policy(total,raw,package)
 
 class PlanDeficit(ValueError):
  def __init__(self,detail):
@@ -381,23 +383,25 @@ def build_plan(job,request):
    bed_total+=length;cursor=min(duration,bed_start+length)
   reviews.append({"source_id":sid,"visual_reviewed":True,"evidence_refs":refs})
  outro=dict(request.get("outro_card") or {})
- outro_d=float(outro.get("duration") or OUTRO_DEFAULT_SECONDS)
+ omin,otarget,omax=plan_contract().outro_limits(package)
+ outro_d=float(outro.get("duration") or otarget)
  outro["duration"]=outro_d
- if outro_d<OUTRO_MIN_SECONDS-1e-9 or outro_d>OUTRO_MAX_SECONDS+1e-9:
+ if outro_d<omin-1e-9 or outro_d>omax+1e-9:
   raise ValueError(f"OUTRO_DURATION:{outro_d:.1f}")
  plan={"schema_version":"htg.edit-plan.v3",**{k:package[k] for k in ("batch_id","ticket_id","video_id","config_revision")},
        "package_sha256":package_hash,"timeline":timeline,"factcheck_reviews":reviews,"outro_card":outro}
  total=raw+bed_total+outro_d
  if plan_contract().strict_edit_policy(package):
-  if total < 1200-0.15 or raw < .50*total-0.001:
+  minimum,maximum=plan_contract().programme_limits(package)
+  if total < minimum-0.15 or raw < .50*total-0.001:
    raise PlanDeficit({"reason":"PLAN_NEEDS_MORE_CONTENT","planned_seconds":round(total,3),
-      "kept_seconds":round(raw,3),"minimum_programme_seconds":1200,
-      "missing_programme_seconds":round(max(0,1200-total),3),
-      "missing_raw_seconds":round(max(0,600-raw,.50*total-raw),3),
+      "kept_seconds":round(raw,3),"minimum_programme_seconds":minimum,
+      "missing_programme_seconds":round(max(0,minimum-total),3),
+      "missing_raw_seconds":round(max(0,minimum*.50-raw,.50*total-raw),3),
       "package_sha256":package_hash})
-  if total>1500+0.15 or raw/total>.85+1e-6:
+  if total>maximum+0.15 or raw/total>.85+1e-6:
    raise ValueError("PLAN_OVER_BUDGET_REVISE_WITHIN_20_40")
- warnings.extend(film_policy(total,raw))
+ warnings.extend(film_policy(total,raw,package))
  add_warnings(plan,warnings)
  sources={row["source_id"]:{"duration_seconds":float(row["duration_seconds"]),"actual_duration":float(row["duration_seconds"])} for row in package["sources"]}
  warnings.extend(validate_plan_with_tolerance(plan,package,package_hash,sources,total,raw))
@@ -465,9 +469,10 @@ def emit():
    "archived_jobs":w.archived_jobs(scope),
    "job_history":__import__("job_history").history(scope),
    "source_catalog":catalog,
-   "production_source_policy":{"min_distinct_original_videos":3,"max_distinct_original_videos":4,
-      "max_original_duration_exclusive_seconds":1200,"output_min_seconds":1200,"output_max_seconds":1500,
-      "instruction":"Trang selects 3–4 different original videos under 20 minutes each, all rights/integrity verified. Sỹ checks the package; Huy includes all 3–4 sources. Multiple cuts of one original still count as one. If 4 sources are too short, replace an eligible source; do not add a fifth."},
+   "production_source_policy":{"revision":3,"min_distinct_original_videos":2,"max_distinct_original_videos":5,
+      "min_original_duration_seconds":900,"max_original_duration_seconds":1800,"main_min_seconds":1200,"main_max_seconds":1500,"outro_seconds":240,"output_min_seconds":1440,"output_max_seconds":1740,
+      "instruction":"Revision 3: verified 2–5 distinct originals, 15–30 minutes, 20–25 minutes main + 4-minute outro. FIFO selection; newly downloaded sources play before carryover. Legacy packages retain their revision."},
+   "parallel_stock":__import__("parallel_pipeline").quota(scope,plan),
    **({"warehouse_summary":warehouse_summary} if warehouse_summary is not None else {}),
    "software_enabled":publisher.software_access_enabled(scope),
    "production_enabled":publisher.production_enabled(scope),
@@ -527,7 +532,7 @@ def rejection_hint(reason):
  if reason.startswith("FOOTAGE_SHARE"):
   return "The film must stay footage-led: between half and 85% of the running time is kept footage with its own sound."
  if reason.startswith("FINAL_DURATION_OUT_OF_BAND"):
-  return "Add or drop beats and commentary until the film lands between 1200 and 1500 seconds including the 15 second closing card."
+  return "Match the job programme_budget and the bound revision outro; never pad."
  if reason.startswith("OUTRO_DURATION"):
   return "Set outro_card.duration to ~15 seconds (12.0–18.0s accepted)."
  if reason.startswith("OVERLAY_DISABLED"):
@@ -539,7 +544,7 @@ def rejection_hint(reason):
  if reason.startswith("KEEP_SECONDS_RANGE"):
   return "Each kept range must stay inside the source duration and start before it ends."
  if reason=="PLAN_OVER_BUDGET_REVISE_WITHIN_20_40":
-  return "Keep total programme duration <= 1500s (including commentary beds and 15s outro) and source footage share within 50–85%."
+  return "Match programme_budget including commentary and the bound outro; revision 2 <=1500s, revision 3 <=1740s. Footage share 50–85%."
  if reason.startswith("PLAN_REQUEST_"):
   return "Read htg_job_status for the current package_sha256 and the exact source ids before submitting."
  return "Read the analysis receipt for this job again and resubmit only boundaries it lists."
@@ -607,6 +612,12 @@ def handle(req):
   except ImportError:
    return {"status":"WAREHOUSE_UNAVAILABLE"}
   try:
+   if data.get("op") in ("register_research","ingest_media","verify_integrity"):
+    data=dict(data,parallel=True)
+    if data["op"]=="ingest_media":
+     stock=__import__("parallel_pipeline").quota(scope,publisher_bridge.production_plan_for_scope(scope))
+     if stock.get("status")!="READY":return stock
+     data.update(download_missing=stock["download_missing"],background=True)
    return asset_warehouse.handle(scope,data)
   except (ValueError,OSError,KeyError) as error:
    return {"status":"WAREHOUSE_REJECTED","reason":str(error)}
@@ -737,6 +748,13 @@ def handle(req):
  except ValueError:return {"status":"DENIED"}
  if r["scope"]!=scope:return {"status":"DENIED"}
  p=w.safe_job(job)
+ if action=="thumbnail_result":
+  if role!="Sỹ" or req.get("operator") is not True:return {"status":"DENIED"}
+  data=coerce_payload(req.get("payload"))
+  if not isinstance(data,dict):return {"status":"INVALID_PAYLOAD"}
+  try:return __import__("thumbnail_workflow").accept(job,scope,data)
+  except BlockingIOError:return {"status":"JOB_BUSY"}
+  except (ValueError,OSError,KeyError) as error:return {"status":"THUMBNAIL_REJECTED","reason":str(error)}
  if action=="cancel":
   # Only the authenticated server's operator endpoint submits cancel; it is
   # intentionally absent from the model-facing action schema.
@@ -782,6 +800,7 @@ def handle(req):
             "job_id":job,"slot":cur["slot"],"state":res.get("state"),"reused":True}
   return {"status":"NOT_RETRYABLE_STATE","job_id":r["id"],"slot":r["slot"],"state":r["state"]}
  if action=="package":
+  if role=="Trang" and w.policy_revision(job)>=3:return {"status":"AUTO_PACKAGE_MANAGED","job_id":job,"state":r["state"]}
   if role!="Trang" or r["state"]!="RESEARCHING":return {"status":"BLOCKED_STATE","state":r["state"]}
   data=coerce_payload(req.get("payload"))
   if not isinstance(data,dict) or (p/"production_package.json").exists():return {"status":"INVALID_OR_ALREADY_SUBMITTED"}
@@ -795,7 +814,7 @@ def handle(req):
     import asset_warehouse
     return {"status":"PACKAGE_REJECTED",**error.detail,"job_id":job,"owner":"Trang",
             "warehouse_candidates":asset_warehouse.available_cases(scope,job,[]),
-            "hint":"Trang must select exactly 3 or 4 distinct original videos; each duration strictly below 1200 seconds. Select new verified eligible files and resubmit the same job. Do not split one original into multiple sources."}
+            "hint":"Trang must select distinct original videos according to the job revision (revision 3: 2–5, 900–1800s). Select new verified eligible files and resubmit the same job. Do not split one original into multiple sources."}
    except package_builder.SourceDeficit as error:
     import asset_warehouse
     excluded=[data.get("case_id"),*(data.get("additional_case_ids") or [])]
@@ -829,9 +848,10 @@ def handle(req):
   return {"status":"RECEIVED_PENDING_RIGHTS_ADMISSION","state":r["state"],"candidate_sha256":w.digest(path)}
  if action=="plan":
   if role!="Huy" or r["state"]!="WAITING_EDIT_PLAN":return {"status":"BLOCKED_STATE","state":r["state"]}
-  try:package_builder.source_policy.validate_sources(w.read(p/"production_package.json").get("sources"))
+  try:
+   pkg=w.read(p/"production_package.json");package_builder.source_policy.validate_sources(pkg.get("sources"),revision=pkg.get("config_revision",2))
   except package_builder.source_policy.SourcePolicyError as error:
-   return {"status":"PLAN_REJECTED",**error.detail,"owner":"Trang","hint":"Invalid input package; Sỹ must return this same job to Trang for 3–4 distinct sources, each under 20 minutes."}
+   return {"status":"PLAN_REJECTED",**error.detail,"owner":"Trang","hint":"Invalid input package; Return the same job to Trang; use its bound source policy, not a legacy count."}
   except (OSError,ValueError,AttributeError):return {"status":"PLAN_REJECTED","reason":"PACKAGE_UNVERIFIED"}
   data=coerce_payload(req.get("payload"))
   if not isinstance(data,dict) or (p/"edit_plan.json").exists():return {"status":"INVALID_OR_ALREADY_SUBMITTED"}
@@ -929,7 +949,7 @@ def handle(req):
     "job_revision":ready_meta["job_revision"],"revision":ready_meta["job_revision"],
     **identity,"manifest":content["manifest"],"opener":content["opener"],
     "sources":summary,"plan_rules":PLAN_RULES,"programme_budget":content["programme_budget"],
-    "note":"Read each receipt_id; review the actual speech and visual evidence. Use original-time EDL, 20–40% per source on revision 2, target package budget 20–25 minutes. No filler/repeating. Select more eligible action/speech within each source if short; a repeated short plan returns the same job to Trang's warehouse. Historic revision 1 remains advisory."}
+    "note":"Read each receipt_id; review the actual speech and visual evidence. Use original-time EDL, 20–40% per source on revisions 2–3; obey the package budget and outro (revision 3: 20–25 min main + 4 min outro). No filler/repeating. Select more eligible action/speech within each source if short; a repeated short plan returns the same job to Trang's warehouse. Historic revision 1 remains advisory."}
  return {"status":"INVALID_ACTION"}
 def tick():
  for p in [x for x in sorted((ROOT/"requests").glob("*.json")) if not (ROOT/"receipts"/x.name).exists()][:50]:
@@ -947,7 +967,7 @@ def tick():
    result=handle(req)
   except sqlite3.Error:raise
   except Exception as e:result={"status":"BLOCKED_INTERNAL","reason":type(e).__name__}
-  if req.get("action")=="cancel" and result.get("status")=="JOB_BUSY" and time.time()-float(req.get("requested_at") or 0)<300:
+  if req.get("action") in ("cancel","thumbnail_result") and result.get("status")=="JOB_BUSY" and time.time()-float(req.get("requested_at") or 0)<300:
    continue  # durable request; retry safely until the current stage releases its job lock
   receipt_doc={"request_id":p.stem,"result":result,"at":time.time()}
   target_job=req.get("job_id") or (result.get("job_id") if isinstance(result,dict) else None)

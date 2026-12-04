@@ -340,6 +340,18 @@ def run_task(token, task, rev, server=None):
                 else:
                     name = read(root / "request-spec.json")["outputName"]
                     if not (root / name).is_file() or not (root / "render/edit_manifest.json").is_file(): raise RuntimeError("MISSING_RENDER_OUTPUT")
+                    if read(root / "production_package.json").get("config_revision", 2) >= 3:
+                        thumb = root / "render/thumbnail-original.jpg"
+                        # This runs only on the leased employee worker, never on Admin.
+                        for quality in (4, 7, 12, 20):
+                            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", "5",
+                                            "-i", str(root / name), "-frames:v", "1", "-vf",
+                                            "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+                                            "-q:v", str(quality), str(thumb)], check=True, timeout=60)
+                            if thumb.stat().st_size <= 200_000:
+                                break
+                        if thumb.stat().st_size > 200_000:
+                            raise RuntimeError("THUMBNAIL_ORIGINAL_OVERSIZE")
                     files = [root / name] + [p for p in (root / "render").rglob("*") if p.is_file() and p.suffix in (".json", ".wav", ".jpg", ".txt")]
                 zip_output(output, files, root)
             except Exception as exc:

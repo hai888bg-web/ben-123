@@ -56,6 +56,7 @@ import {
   voiceCallInstruction,
 } from "./run-instructions.prompt.js";
 import { loadSharedSpaceNote } from "./shared-space-note.js";
+import { HTG_PARALLEL_WORKFLOW_INSTRUCTIONS } from "../../routines/htg-parallel-workflow.prompt.js";
 
 export async function createRunContext(
   services: RunExecutorServices,
@@ -329,6 +330,7 @@ export async function buildTurnPrompt(
     enterpriseRestricted &&
     ((run.trigger === "routine" && Boolean(run.routineId)) || run.trigger === "bot_message");
   const workflowInstruction = [
+    parts.turnContext.htgWorkflow ? HTG_PARALLEL_WORKFLOW_INSTRUCTIONS : undefined,
     unattendedWorkflow ? unattendedWorkflowInstruction(parts.admissionVerified === true) : undefined,
     parts.turnContext.htgWorkflow ? "HT-Group job policy: Do not save job IDs, statuses, failure causes, or run records in remember/MEMORY.md or semantic memory. The authoritative job_history database records them automatically. Only retrieve history when the user explicitly asks, using htg_job_status with history_job_id. Keep durable user preferences only. This scoped rule overrides general advice to remember job failures." : undefined,
   ].filter(Boolean).join("\n") || undefined;

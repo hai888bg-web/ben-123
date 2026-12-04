@@ -42,6 +42,18 @@ def retention_limits(package):
 def target_retention_limits(package):
     return (NEW_MIN_RATIO, NEW_MAX_RATIO) if strict_edit_policy(package) else (TARGET_MIN_RATIO, TARGET_MAX_RATIO)
 
+PARALLEL_EDIT_REVISION = 3
+
+def parallel_edit_policy(package):
+    return type(package.get("config_revision")) is int and package["config_revision"] >= PARALLEL_EDIT_REVISION
+
+def programme_limits(package):
+    # The new 20–25 minute main programme excludes the four-minute outro.
+    return (1440, 1740) if parallel_edit_policy(package) else (MIN_SECONDS, MAX_SECONDS)
+
+def outro_limits(package):
+    return (240.0, 240.0, 240.0) if parallel_edit_policy(package) else (OUTRO_MIN_SECONDS, OUTRO_TARGET_SECONDS, OUTRO_MAX_SECONDS)
+
 OUTRO_TARGET_SECONDS = 15.0
 OUTRO_MIN_SECONDS = 12.0
 OUTRO_MAX_SECONDS = 18.0
@@ -215,7 +227,10 @@ def validate_package(package, admission, package_sha, asset_root=None, verify_me
         require(a.get(key)==p[key],f"ADMISSION_SCOPE:{key}")
     require(p.get("format")=="bodycam_compilation","FORMAT")
     target=number(p.get("target_duration_seconds"),"target_duration_seconds")
-    require(MIN_SECONDS<=target<=MAX_SECONDS,"TARGET_DURATION")
+    min_seconds,max_seconds=programme_limits(p)
+    require(min_seconds<=target<=max_seconds,"TARGET_DURATION")
+    if parallel_edit_policy(p):
+        require(2<=len(seq(p.get("sources"),"sources",2))<=5,"SOURCE_COUNT_MUST_BE_2_TO_5")
     files = mapping(a.get("assets"),"admission.assets")
     sources={}
     hashes=set()
@@ -229,7 +244,7 @@ def validate_package(package, admission, package_sha, asset_root=None, verify_me
         require(sid not in sources and h not in hashes,"DUPLICATE_SOURCE")
         hashes.add(h)
         duration=number(row.get("duration_seconds"),"duration_seconds")
-        require(duration>=2,"SOURCE_DURATION")
+        require(900<=duration<=1800 if parallel_edit_policy(p) else duration>=2,"SOURCE_DURATION")
         require(row.get("raw_classification")=="CONTINUOUS","NOT_CONTINUOUS")
         string(row.get("canonical_ref"),"canonical_ref")
         evidence=string(row.get("rights_evidence_ref"),"rights_evidence_ref")
@@ -262,7 +277,15 @@ def validate_package(package, admission, package_sha, asset_root=None, verify_me
     contribution=mapping(p.get("original_contribution_plan"),"original_contribution_plan")
     string(contribution.get("description"),"original_contribution_plan.description")
     extra=number(contribution.get("estimated_seconds"),"original_contribution_plan.estimated_seconds")
-    require(extra>0 and MIN_SECONDS<=planned+extra<=MAX_SECONDS,"PLANNED_TOTAL_OUT_OF_BAND")
+    require(extra>0 and min_seconds<=planned+extra<=max_seconds,"PLANNED_TOTAL_OUT_OF_BAND")
+    if parallel_edit_policy(p):
+        require(contribution.get("estimated_outro_seconds")==240,"OUTRO_DURATION")
+        prior=False
+        for source in p["sources"]:
+            carry=source.get("carryover")
+            require(type(carry) is bool,"SOURCE_FIFO_PROVENANCE")
+            require(not prior or carry,"SOURCE_FIFO_TIMELINE_ORDER")
+            prior=prior or carry
     op=mapping(p.get("opener"),"opener")
     opener=ident(op.get("source_id"),"opener.source_id")
     require(opener in sources and next(iter(sources))==opener,"OPENER_SOURCE_ORDER")
@@ -390,8 +413,9 @@ def validate_plan(plan, package, package_sha, sources, commentary_seconds=None):
         check_usage(unique,limit_of(sid),sid,package)
         retained[sid]=unique
     outro=mapping(p.get("outro_card"),"outro_card")
-    outro_d=OUTRO_TARGET_SECONDS if outro.get("duration") is None else number(outro.get("duration"),"outro.duration")
-    require(OUTRO_MIN_SECONDS<=outro_d<=OUTRO_MAX_SECONDS,"OUTRO_DURATION")
+    outro_min,outro_target,outro_max=outro_limits(package)
+    outro_d=outro_target if outro.get("duration") is None else number(outro.get("duration"),"outro.duration")
+    require(outro_min<=outro_d<=outro_max,"OUTRO_DURATION")
     require(1<=len(seq(outro.get("bullets"),"outro.bullets"))<=3,"OUTRO_BULLET_COUNT")
     string(outro.get("title"),"outro.title")
     bed_seconds=sum(number(r["bed"]["end"],"bed.end")-number(r["bed"]["start"],"bed.start")
@@ -401,7 +425,8 @@ def validate_plan(plan, package, package_sha, sources, commentary_seconds=None):
     # New packages may not ship short or rely on filler/looping. Allow only
     # sub-frame numerical drift; measured narration is rechecked by renderer.
     if strict_edit_policy(package):
-        require(MIN_SECONDS-TIME_TOLERANCE <= total <= MAX_SECONDS+TIME_TOLERANCE,
+        min_seconds,max_seconds=programme_limits(package)
+        require(min_seconds-TIME_TOLERANCE <= total <= max_seconds+TIME_TOLERANCE,
                 "PROGRAMME_DURATION_OUT_OF_BAND")
         require(.50-1e-6 <= raw/total <= .85+1e-6,"PROGRAMME_FOOTAGE_SHARE")
     # Historical revision 1 packages retain their previous advisory policy.

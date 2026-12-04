@@ -112,6 +112,9 @@ def main():
     parser.add_argument("--existing-zip",type=pathlib.Path,default=None)
     a=parser.parse_args()
     _,runtime,dest=resolve_paths(a.pipeline,a.runtime,a.bridge,a.output)
+    approved_contract=ROOT/"infra/htg-pipeline/contract.py"
+    if digest(runtime/"scripts/contract.py")!=digest(approved_contract) or "programme_limits(package)" not in (runtime/"scripts/render_edit.py").read_text():
+        raise RuntimeError("Prepare the stopped/staged runtime with prepare-parallel-runtime.py before building revision 3")
     dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     dest.mkdir(mode=0o700,parents=True,exist_ok=True)
     data={}

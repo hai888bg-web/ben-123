@@ -389,6 +389,28 @@ export class OpenAICompatibleMediaGenerationProvider implements MediaGenerationP
     throw lastError instanceof Error ? lastError : new MediaGenerationError("provider_failure");
   }
 
+  async editImage(
+    input: MediaGenerationInput & { reference: Uint8Array },
+    context: AdapterContext,
+  ): Promise<GeneratedMedia> {
+    const model = input.model?.trim() || this.options.imageModel?.trim();
+    if (!model || !isMediaModelId(model)) throw new MediaGenerationError("invalid_input");
+    return requestImagesApiImage(
+      {
+        endpoint: `${this.resolvedBaseUrl()}/images/edits`,
+        apiKey: this.options.apiKey,
+        headers: this.options.headers,
+        model,
+        prompt: input.prompt,
+        reference: input.reference,
+        extraBody: { size: aspectRatioToImageSize(input.aspectRatio) ?? "1536x1024" },
+        fetch: this.gatewayFetch(context),
+        resolveHostname: this.options.resolveHostname,
+      },
+      context,
+    );
+  }
+
   private async generateWithModel(
     baseUrl: string,
     model: string,

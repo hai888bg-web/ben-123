@@ -537,9 +537,10 @@ def main() -> None:
     outro = plan.get("outro_card")
     if isinstance(outro, dict):
         raw_outro_d = outro.get("duration")
-        outro_d = contract.OUTRO_TARGET_SECONDS if raw_outro_d is None else raw_outro_d
+        outro_min,outro_target,outro_max=contract.outro_limits(package)
+        outro_d = outro_target if raw_outro_d is None else raw_outro_d
         try:
-            if not contract.OUTRO_MIN_SECONDS <= float(outro_d) <= contract.OUTRO_MAX_SECONDS:
+            if not outro_min <= float(outro_d) <= outro_max:
                 plan_fail.append(f"OUTRO_DURATION:{outro_d}")
         except (TypeError, ValueError):
             plan_fail.append("INVALID_NUMBER:outro.duration")
@@ -572,13 +573,14 @@ def main() -> None:
     # ---- duration -------------------------------------------------------
     measured = media["duration"]
     claimed = float(manifest["artifact"]["duration_seconds"])
-    duration_issues=duration_verdict(measured, claimed, receipt.get("bytes"), video.stat().st_size)
-    if contract.strict_edit_policy(package) and not contract.MIN_SECONDS-contract.TIME_TOLERANCE<=measured<=contract.MAX_SECONDS+contract.TIME_TOLERANCE:
+    minimum,maximum=contract.programme_limits(package)
+    duration_issues=duration_verdict(measured, claimed, receipt.get("bytes"), video.stat().st_size,minimum,maximum)
+    if contract.strict_edit_policy(package) and not minimum-contract.TIME_TOLERANCE<=measured<=maximum+contract.TIME_TOLERANCE:
         duration_issues.append("PROGRAMME_DURATION_OUT_OF_BAND")
     record_check(checks, warnings, "duration",
                  duration_issues,
                  {"measured_seconds": round(measured, 3), "claimed_seconds": claimed,
-                  "size_bytes": video.stat().st_size, "band": [1200, 1500],
+                  "size_bytes": video.stat().st_size, "band": [minimum, maximum],
                   "tolerance": contract.DURATION_TOLERANCE})
 
     # ---- retention (recomputed from the plan, not the manifest) --------
