@@ -22,6 +22,7 @@ import {
   USER_PROGRESS_CLIENT_NONCE_PREFIX,
 } from "../runs/lifecycle/user-progress.js";
 import { warnMemoryAccountRefused } from "./memory-failures.js";
+import { isHtgWorkflowBot } from "./htg-job-memory.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 
 /** A person or another bot talking to the bot; routines, webhooks and channels are not. */
@@ -201,7 +202,7 @@ export async function retainRunConversation(
       sourceMessageId: true,
     },
   });
-  if (!run?.sourceMessageId) return done;
+  if (!run?.sourceMessageId || await isHtgWorkflowBot(run)) return done;
   const thread = await deps.prisma.thread.findUnique({
     where: { id: run.threadId },
     select: { botId: true, groupId: true, spaceId: true, historyCompactionGeneration: true },

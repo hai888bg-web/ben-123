@@ -31,6 +31,8 @@ TERMINAL={
  "PREVIEW_READY",
  "FAILED",
  "MISSED",
+ "ARCHIVED",
+ "CANCELLED",
 }
 TRANSITIONS={
  "QUEUED":{"RESEARCHING","BLOCKED_ASSET","BLOCKED_RIGHTS","BLOCKED_RUNTIME"},
@@ -825,8 +827,9 @@ def tick():
   except Exception as e:
    print("WORKER_ERROR",r["id"],type(e).__name__,flush=True)
 def _control_tick(bridge_tick):
+ import job_history
  errors=[]
- for phase,action in (("WATCHDOG",watchdog),("BRIDGE",bridge_tick)):
+ for phase,action in (("JOB_GC",job_history.maybe_collect),("WATCHDOG",watchdog),("BRIDGE",bridge_tick)):
   try:action()
   except Exception as e:
    errors.append(phase)
@@ -958,7 +961,7 @@ def summary(scope=None):
  rev_usage=_case_usage_reverse(scope)
  ledger_cache={}
  with db() as con:
-  rows=[dict(x) for x in con.execute("SELECT jobs.*, (SELECT MAX(seq) FROM events WHERE events.job=jobs.id) AS job_revision FROM jobs WHERE (? IS NULL OR scope=?) ORDER BY created DESC LIMIT 100",(scope,scope))]
+  rows=[dict(x) for x in con.execute("SELECT jobs.*, (SELECT MAX(seq) FROM events WHERE events.job=jobs.id) AS job_revision FROM jobs WHERE state NOT IN (\'ARCHIVED\',\'CANCELLED\') AND (? IS NULL OR scope=?) ORDER BY created DESC LIMIT 100",(scope,scope))]
  for r in rows:
   owner=OWNERS.get(r["retry_stage"] if r["state"]=="RETRY_WAIT" else r["state"],"Sỹ")
   reason=(str(r["reason"])[:300]) if r["reason"] is not None else None
@@ -1077,7 +1080,11 @@ def summary(scope=None):
        }
      except sqlite3.Error:pass
   except (OSError,ValueError):pass
+  import job_history
+  cancel_blocker=job_history.retirement_blocker(r) if r["state"] not in job_history.CLOSED else "JOB_ALREADY_CLOSED"
   item={
+   "cancel_allowed":cancel_blocker is None,
+   "cancel_blocker":cancel_blocker,
    **{k:r[k] for k in ("id","mode","state","attempt","retry_stage","wake_at","heartbeat","deadline","updated","version","slot")},
    "reason":reason,
    "job_revision":r.get("job_revision"),

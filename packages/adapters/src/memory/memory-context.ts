@@ -14,7 +14,7 @@ export async function loadAgentMemoryContext(
   memory: MemoryStore,
   botId: string,
   context: AdapterContext,
-  options: { today?: string; maxBytes?: number } = {},
+  options: { today?: string; maxBytes?: number; filterContent?: (text: string) => string } = {},
 ): Promise<string | undefined> {
   const stored = await readStoredMemory(memory, botId, context);
   const { today } = options;
@@ -31,7 +31,7 @@ export async function loadAgentMemoryContext(
     ]);
   }
   return buildAgentMemoryPrompt(
-    promptDocuments(stored, options.today),
+    promptDocuments(stored, options.today).map(doc => options.filterContent ? { ...doc, content: options.filterContent(doc.content) } : doc),
     options.maxBytes ?? AGENT_MEMORY_MAX_BYTES,
   ).text;
 }

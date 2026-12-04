@@ -76,6 +76,30 @@ async function setupBridge() {
 }
 
 describe("run-tools-private-htg", () => {
+  it("exposes historical job errors only in an explicit human-triggered lookup", async () => {
+    const { tempRoot: root, userId, spaceId, scope } = await setupBridge();
+    const jobId = "htg-" + "a".repeat(32);
+    const history = [{ job_id: jobId, state: "BLOCKED_QC" }];
+    await writeFile(path.join(root, "status", scope + ".json"), JSON.stringify({
+      worker_heartbeat: Date.now() / 1000, jobs: [], job_history: history,
+      archived_jobs: [{ id: jobId }],
+    }), { mode: 0o600 });
+    for (const botId of ["bot-sy", "bot-trang", "bot-huy", "bot-duy"]) {
+      const ctx = makeCtx({ userId, spaceId, botId });
+      const defaultResult = await privateHtgStatus(ctx as never, makeCall(PRIVATE_HTG_STATUS_TOOL, {}) as never);
+      expect(defaultResult).not.toHaveProperty("job_history");
+      expect(defaultResult).not.toHaveProperty("archived_jobs");
+      expect(await privateHtgStatus(
+        { ...ctx, run: { ...ctx.run, trigger: "routine" } } as never,
+        makeCall(PRIVATE_HTG_STATUS_TOOL, { history_job_id: jobId }) as never,
+      )).toEqual({ status: "DENIED" });
+      expect(await privateHtgStatus(
+        { ...ctx, run: { ...ctx.run, trigger: "user" } } as never,
+        makeCall(PRIVATE_HTG_STATUS_TOOL, { history_job_id: jobId }) as never,
+      )).toEqual({ status: "VERIFIED_JOB_HISTORY", job_id: jobId, history });
+    }
+  });
+
   it("documents commentary and multi-video start fields in tool definition", () => {
     expect(privateHtgSubmitDefinition.description).toContain('"commentary"');
     expect(privateHtgSubmitDefinition.description).not.toContain('"narration"');

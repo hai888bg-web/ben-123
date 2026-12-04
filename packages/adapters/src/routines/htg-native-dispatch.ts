@@ -49,7 +49,7 @@ export const htgPromptFor = (job: string, state: string, mode: string): string =
     mode +
     ", trạng thái " +
     state +
-    "). Không tạo job, không gọi MCP, không tự upload hay tự cấp quyền/QC. ";
+    "). Không tạo job, không gọi MCP, không tự upload hay tự cấp quyền/QC, và tuyệt đối không dùng MEMORY.md hay lời báo cáo AI làm trạng thái job. Không ghi job_id, trạng thái hoặc lỗi job vào remember/MEMORY.md; chỉ đọc job_history khi người dùng hỏi. ";
   if (state === "QUEUED") {
     return (
       normal +
@@ -89,13 +89,13 @@ export const htgPromptFor = (job: string, state: string, mode: string): string =
   if (state === "MISSED") {
     return (
       normal +
-      "Slot đã lỡ giờ đăng (MISSED): đọc release_status và duy_upload.detail trong htg_job_status để lấy giờ cấu hình, giờ thực tế và nguyên nhân; báo rõ cho người dùng, tuyệt đối không tự ý dời lịch sang khung giờ khác."
+      "Slot đã lỡ giờ đăng (MISSED): đọc release_status và duy_upload.detail trong htg_job_status để lấy giờ cấu hình, giờ thực tế và nguyên nhân; báo rõ cho người dùng, tuyệt đối không tự ý dời lịch sang khung giờ khác, không ghi lỗi vào MEMORY.md; lịch sử được lưu tự động."
     );
   }
   if (state.startsWith("BLOCKED_") || state === "FAILED") {
     return (
       normal +
-      "Đọc plan_rejection, qc_summary, duy_upload và release_status trong htg_job_status; báo ngắn gọn nguyên nhân thực tế, bot chịu trách nhiệm và các job còn lại không bị ảnh hưởng. Không giao việc mới bừa bãi."
+      "Đọc plan_rejection, qc_summary, duy_upload và release_status trong htg_job_status; báo ngắn gọn nguyên nhân thực tế, bot chịu trách nhiệm và các job còn lại không bị ảnh hưởng. Không giao việc mới bừa bãi; lỗi lưu tự động ở job_history; không dùng remember."
     );
   }
   return (

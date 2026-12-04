@@ -463,6 +463,7 @@ def emit():
    "narration_status":"CONFIGURED_LIVE_CHECK_AT_RENDER" if w.narration_provider(scope)=="elevenlabs" and scoped_health["approved_narration_profile"] else ("LOCAL_READY" if scoped_health["approved_narration_profile"] else "NOT_READY"),
    "jobs":w.summary(scope),
    "archived_jobs":w.archived_jobs(scope),
+   "job_history":__import__("job_history").history(scope),
    "source_catalog":catalog,
    "production_source_policy":{"min_distinct_original_videos":3,"max_distinct_original_videos":4,
       "max_original_duration_exclusive_seconds":1200,"output_min_seconds":1200,"output_max_seconds":1500,
@@ -736,6 +737,18 @@ def handle(req):
  except ValueError:return {"status":"DENIED"}
  if r["scope"]!=scope:return {"status":"DENIED"}
  p=w.safe_job(job)
+ if action=="cancel":
+  # Only the authenticated server's operator endpoint submits cancel; it is
+  # intentionally absent from the model-facing action schema.
+  if role!="Sỹ" or req.get("operator") is not True:return {"status":"DENIED"}
+  payload=coerce_payload(req.get("payload"))
+  if not isinstance(payload,dict) or set(payload)!={"expected_job_revision"}:return {"status":"INVALID_PAYLOAD"}
+  import job_history
+  try:
+   job_history.initialize()
+   return job_history.retire(job,scope,payload["expected_job_revision"])
+  except BlockingIOError:return {"status":"JOB_BUSY","job_id":job}
+  except ValueError as error:return {"status":str(error),"job_id":job}
  if action=="reject":
   if role!="Sỹ":return {"status":"DENIED"}
   payload=coerce_payload(req.get("payload"))
@@ -934,6 +947,8 @@ def tick():
    result=handle(req)
   except sqlite3.Error:raise
   except Exception as e:result={"status":"BLOCKED_INTERNAL","reason":type(e).__name__}
+  if req.get("action")=="cancel" and result.get("status")=="JOB_BUSY" and time.time()-float(req.get("requested_at") or 0)<300:
+   continue  # durable request; retry safely until the current stage releases its job lock
   receipt_doc={"request_id":p.stem,"result":result,"at":time.time()}
   target_job=req.get("job_id") or (result.get("job_id") if isinstance(result,dict) else None)
   if isinstance(target_job,str) and w.ID.fullmatch(target_job) and isinstance(result,dict) and result.get("status") not in ("DENIED","INVALID_JOB"):

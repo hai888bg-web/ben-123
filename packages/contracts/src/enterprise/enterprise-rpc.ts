@@ -96,6 +96,17 @@ import {
  * - `employee`: Bot sạch (đã cắt bỏ Prompt/Skills), kênh được giao, báo cáo Video & Sync Offline.
  * - `admin`: Quản lý nhân sự, License, Phòng ban (3-4 bots/phòng), Kênh YouTube/FB & Telemetry.
  */
+const htgJobInput = z.object({ jobId: z.string().regex(/^htg-[a-f0-9]{32}$/), expectedRevision: z.number().int().positive() });
+const htgJobListOutput = z.object({
+  available: z.boolean(), workerOnline: z.boolean(),
+  jobs: z.array(z.object({ id: z.string(), state: z.string(), slot: z.string(), job_revision: z.number(), reason: z.string().nullable().optional(), updated: z.number(), cancel_allowed: z.boolean().optional(), cancel_blocker: z.string().nullable().optional() })),
+  history: z.array(z.object({ job_id: z.string(), previous_state: z.string().nullable(), state: z.string(), reason: z.string().nullable(), recorded_at: z.number(), event_seq: z.number() })),
+});
+const htgJobControl = {
+  list: oc.output(htgJobListOutput),
+  cancel: oc.input(htgJobInput).output(z.object({ status: z.string(), requestId: z.string() })),
+};
+
 export const enterpriseRpc = {
   enterprise: {
     departments: {
@@ -163,6 +174,7 @@ export const enterpriseRpc = {
     heartbeat: oc.input(PresenceHeartbeatInputSchema).output(PresenceHeartbeatOutputSchema),
   },
   employee: {
+    htgJobs: htgJobControl,
     license: {
       me: oc.output(EmployeeLicenseMeOutputSchema),
     },
@@ -181,6 +193,7 @@ export const enterpriseRpc = {
     },
   },
   admin: {
+    htgJobs: htgJobControl,
     employees: {
       create: oc.input(AdminCreateEmployeeInputSchema).output(AdminEmployeeItemSchema),
       update: oc.input(AdminUpdateEmployeeInputSchema).output(AdminUpdateEmployeeOutputSchema),

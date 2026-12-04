@@ -10,6 +10,7 @@ import { redactConnectorPayload } from "../../integrations/connector-safety.js";
 import { stampMemoryEntry, userMemoryDate } from "../../memory/memory-expiry.js";
 import { reportRecallFailure } from "../../memory/memory-failures.js";
 import { editMemory } from "../../memory/memory-tools.js";
+import { isHtgJobHistoryText, isHtgWorkflowBot } from "../../memory/htg-job-memory.js";
 import { MAX_RECALLED_MEMORIES } from "../../runtime/context/history-compaction.prompt.js";
 import { RememberInputSchema } from "../../tools/builtin-conversation.tool-definition.js";
 import type { RunContext } from "../assembly/run-context.js";
@@ -106,6 +107,9 @@ export const memoryTools: ToolHandlers = {
     const { args } = call;
     const parsed = RememberInputSchema.safeParse(args);
     if (!parsed.success) return call.finish({ error: argsError(parsed.error) });
+    if ((ctx.tools?.offered?.some(tool => tool.name === "htg_job_status") || await isHtgWorkflowBot(run)) && parsed.data.operations.some(op =>
+      op.action !== "remove" && (run.trigger !== "user" && run.trigger !== "follow_up" || isHtgJobHistoryText(op.content ?? ""))
+    )) return call.finish({ error: "HTG_JOB_HISTORY_ONLY: job errors and workflow run records belong in job_history. Retain only enduring user preferences." });
     const today = await userMemoryDate(deps.prisma, run.userId, deps.now?.() ?? new Date());
     const operations = parsed.data.operations.map((operation) =>
       operation.action !== "remove" && operation.content?.trim()

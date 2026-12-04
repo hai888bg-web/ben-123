@@ -11,6 +11,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, DollarSign, RefreshCw, Users, Video } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useSpaceQueries } from "../../../lib/query/query";
+import { HtgJobBoard } from "../HtgJobBoard";
 
 /**
  * Trang Tổng quan Admin Dashboard (`admin.telemetry.overview`).
@@ -73,6 +74,8 @@ export function AdminOverviewPage() {
           </CardContent>
         </Card>
       ) : null}
+
+      <HtgJobBoard admin />
 
       {/* 4 Thẻ thống kê KPI */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

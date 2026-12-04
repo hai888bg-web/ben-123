@@ -33,6 +33,7 @@ import {
 import { useSave, useSpaceQueries } from "../../../lib/query/query";
 import { rpc } from "../../../lib/query/rpc";
 import { useEmployeeRuntime } from "./EmployeeRuntimeContext";
+import { HtgJobBoard } from "../HtgJobBoard";
 
 /**
  * GIAO DIỆN LÀM VIỆC CỦA NHÂN VIÊN (EMPLOYEE CLIENT WORKSPACE).
@@ -505,6 +506,7 @@ export function EmployeeWorkspacePage() {
 
         {/* Khu vực làm việc & Chat chính */}
         <main className="flex min-w-0 flex-1 flex-col">
+          <HtgJobBoard enabled={runtime.serverHealthy} />
           {/* Thanh báo cáo sản xuất Video nhanh */}
           <div className="border-b border-border bg-muted/15 px-4 py-3">
             <Card className="border-border/70">

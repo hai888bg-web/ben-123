@@ -96,7 +96,7 @@ def dispatch(bridge,runtime,jobdir,job,scope,stage,attempt,deadline,analysis=Non
                             checked_file(p);rel=p.relative_to(analysis).as_posix();safe_parts(rel)
                             z.write(p,"analysis/"+rel)
             if package.stat().st_size>LIMIT:raise ValueError("WORKER_INPUT_TOO_LARGE")
-            desc={"taskId":task,"userId":owner,"scope":scope,"stage":stage,"revision":rev,"bytes":package.stat().st_size,"sha256":digest(package),"deadline":expires}
+            desc={"taskId":task,"jobId":job,"userId":owner,"scope":scope,"stage":stage,"revision":rev,"bytes":package.stat().st_size,"sha256":digest(package),"deadline":expires}
             (ready/"request.json").write_text(json.dumps(desc));(ready/"request.json").chmod(0o600)
             os.rename(ready,d)
     result=d/"result.json"

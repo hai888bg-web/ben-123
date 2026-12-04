@@ -328,9 +328,10 @@ export async function buildTurnPrompt(
   const unattendedWorkflow =
     enterpriseRestricted &&
     ((run.trigger === "routine" && Boolean(run.routineId)) || run.trigger === "bot_message");
-  const workflowInstruction = unattendedWorkflow
-    ? unattendedWorkflowInstruction(parts.admissionVerified === true)
-    : undefined;
+  const workflowInstruction = [
+    unattendedWorkflow ? unattendedWorkflowInstruction(parts.admissionVerified === true) : undefined,
+    parts.turnContext.htgWorkflow ? "HT-Group job policy: Do not save job IDs, statuses, failure causes, or run records in remember/MEMORY.md or semantic memory. The authoritative job_history database records them automatically. Only retrieve history when the user explicitly asks, using htg_job_status with history_job_id. Keep durable user preferences only. This scoped rule overrides general advice to remember job failures." : undefined,
+  ].filter(Boolean).join("\n") || undefined;
   // A routine with its owner's computer runs the exact text they approved, skills already expanded,
   // and reads no app or skill names, which others can change after the owner approved it.
   const pluginLine = ownerComputerRoutine

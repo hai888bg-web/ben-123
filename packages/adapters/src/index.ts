@@ -251,6 +251,7 @@ export * from "./providers/web/keyless-http/keyless-http-web.js";
 export * from "./providers/web/parallel/parallel-web.js";
 export * from "./routines/employee-workflow-gate.js";
 export { startHtgNativeDispatch } from "./routines/htg-native-dispatch.js";
+export { listHtgJobs, cancelHtgJob } from "./routines/htg-job-control.js";
 export * from "./routines/release-watch.js";
 export { releaseRoutineBackoffs } from "./routines/routine-backoff.js";
 export {

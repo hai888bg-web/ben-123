@@ -46,7 +46,7 @@ NEVER_SKIPPABLE = (
 NORMAL_END = ("SUPERSEDED_BY",)  # SUPERSEDED_BY_SLOT_BOUND, SUPERSEDED_BY_V3, ...
 
 # Đã xong thật.
-DONE_STATES = ("PUBLISHED", "PREVIEW_READY")
+DONE_STATES = ("PUBLISHED", "PREVIEW_READY", "ARCHIVED", "CANCELLED")
 
 # Đã qua khung giờ đăng: trạng thái kết thúc, không tự dời lịch hay chạy lại.
 MISSED_STATES = ("MISSED",)

@@ -6,6 +6,7 @@ import {
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { loadAgentMemoryContext } from "../../memory/memory-context.js";
+import { filterHtgJobMemory, isHtgWorkflowBot } from "../../memory/htg-job-memory.js";
 import { latestEndedDate } from "../../memory/memory-expiry.js";
 import { reportRecallFailure } from "../../memory/memory-failures.js";
 import { PARTIAL_REPLY_NOTE } from "../../messaging/automated-messages.prompt.js";
@@ -151,6 +152,7 @@ export async function loadTurnContext(
   // Memory, the scratchpad and tickets hold text other runs and members wrote, which a routine
   // with its owner's computer never reads.
   const savedContextHidden = nonOwnerChatRun || ownerComputerRoutine;
+  const htgWorkflow = await isHtgWorkflowBot(run);
   const { context, discoveredPromise, memoryScope, semanticMemory } = parts.connected;
   const { compactedHistory, threadContext } = parts.thread;
   let history = compactedHistory.history.map(
@@ -225,6 +227,7 @@ export async function loadTurnContext(
   const compacted = thread.historyCompactedUpToSeq != null;
   const recallPromise =
     threadContext.includeSemanticRecall &&
+    !htgWorkflow &&
     !ownerComputerRoutine &&
     semanticMemory &&
     memoryScope &&
@@ -250,6 +253,7 @@ export async function loadTurnContext(
         ? Promise.resolve("")
         : loadAgentMemoryContext(deps.memory, bot.id, context, {
             today: latestEndedDate(deps.now?.() ?? new Date()),
+            ...(htgWorkflow ? { filterContent: filterHtgJobMemory } : {}),
           }),
       savedContextHidden
         ? Promise.resolve("")
@@ -265,7 +269,7 @@ export async function loadTurnContext(
           }),
       recallPromise,
     ]);
-  const semanticMemoryEnabled = Boolean(semanticMemory) && !savedContextHidden;
+  const semanticMemoryEnabled = Boolean(semanticMemory) && !savedContextHidden && !htgWorkflow;
   let recalledMemory = "";
   let recallSucceeded = false;
   if (recalled) {
@@ -303,6 +307,7 @@ export async function loadTurnContext(
     scratchpadContext,
     ticketContext,
     semanticMemoryEnabled,
+    htgWorkflow,
     recalledMemory,
     loadsSavedContext: Boolean(
       memoryContext || scratchpadContext || ticketContext || recalledMemory,

@@ -86,7 +86,7 @@ export async function privateHtgRole(run: Scope): Promise<string | null> {
 export const privateHtgStatusDefinition: ConnectorTool = {
   name: PRIVATE_HTG_STATUS_TOOL,
   description:
-    "Read actual durable state of the private HT-Group workflow, server heartbeat, runtime blockers, archived job tombstones, production_evidence (measured duration and target distinct from technical QC), and previously submitted request receipt. Only active jobs may receive assignments; never infer publication from an internal schedule. Not chat or simulated success.",
+    "Read actual durable state of the private HT-Group workflow, server heartbeat, runtime blockers, on-request job history, production_evidence (measured duration and target distinct from technical QC), and previously submitted request receipt. Only active jobs may receive assignments; never infer publication from an internal schedule. Not chat or simulated success.",
   inputSchema: {
     type: "object",
     properties: {
@@ -94,6 +94,7 @@ export const privateHtgStatusDefinition: ConnectorTool = {
         type: "string",
         description: "Optional request ID issued by htg_job_submit",
       },
+      history_job_id: { type: "string", description: "Only when the user explicitly asks about a job's historical errors; never retrieve automatically." },
     },
     additionalProperties: false,
   },
@@ -128,8 +129,10 @@ export const privateHtgStatus: ToolHandler = async (ctx, call) => {
     return call.finish({ status: "DENIED" });
   }
   const id = call.args.request_id;
+  const historyId = call.args.history_job_id;
   if (
-    Object.keys(call.args).some((k) => k !== "request_id") ||
+    Object.keys(call.args).some((k) => !["request_id","history_job_id"].includes(k)) ||
+    (historyId !== undefined && (typeof historyId !== "string" || !JOB.test(historyId) || id !== undefined)) ||
     (id !== undefined && (typeof id !== "string" || !UUID.test(id)))
   ) {
     return call.finish({ status: "INVALID_INPUT" });
@@ -138,7 +141,12 @@ export const privateHtgStatus: ToolHandler = async (ctx, call) => {
     const scope = scopeKey(ctx.run);
     const snap = await safeRead("status", scope + ".json", 512_000);
     const age = Math.max(0, Date.now() / 1000 - Number(snap.worker_heartbeat));
-    const { worker_online: _wo, heartbeat_age_seconds: _ha, ...restSnap } = snap;
+    const { worker_online: _wo, heartbeat_age_seconds: _ha, archived_jobs: _archives, job_history: history, ...restSnap } = snap;
+    if (historyId !== undefined) {
+      if (ctx.run.trigger !== "user" && ctx.run.trigger !== "follow_up") return call.finish({ status: "DENIED" });
+      return call.finish({ status: "VERIFIED_JOB_HISTORY", job_id: historyId,
+        history: Array.isArray(history) ? history.filter(item => item?.job_id === historyId) : [] });
+    }
     const state = {
       worker_online: Number.isFinite(age) && age < 90,
       heartbeat_age_seconds: Math.round(age),

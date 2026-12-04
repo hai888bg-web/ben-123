@@ -69,7 +69,7 @@ export const htgScopeKey = (userId: string, spaceId: string) => {
 export async function htgRead(dir: string, name: string, max = 300_000) {
   if (
     !/^[a-z0-9_-]+\.json$/i.test(name) ||
-    !["scopes", "status", "wakeups", "wake-receipts"].includes(dir)
+    !["scopes", "status", "wakeups", "wake-receipts", "receipts"].includes(dir)
   )
     throw Error("INVALID_BRIDGE_PATH");
   if (htgRemoteBridgeEnabled()) return htgRemoteRead(dir, name, max);

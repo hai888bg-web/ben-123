@@ -1,3 +1,4 @@
+import { listHtgJobs, cancelHtgJob } from "@rakazo/adapters";
 import {
   assignChannelEmployees,
   createChannel,
@@ -332,6 +333,10 @@ export function enterpriseRoutes(ctx: RouterContext) {
       }),
     },
     employee: {
+      htgJobs: {
+        list: authed.employee.htgJobs.list.handler(({ context }) => listHtgJobs(context.actor)),
+        cancel: authed.employee.htgJobs.cancel.handler(({ context, input }) => cancelHtgJob(context.actor, input)),
+      },
       license: {
         /** Trả thông tin giấy phép sử dụng và hạn mức Token còn lại của nhân viên hiện tại. */
         me: authed.employee.license.me.handler(({ context }) =>
@@ -373,6 +378,10 @@ export function enterpriseRoutes(ctx: RouterContext) {
       },
     },
     admin: {
+      htgJobs: {
+        list: authed.admin.htgJobs.list.handler(async ({ context }) => { await assertSuperAdmin(context); return listHtgJobs(context.actor); }),
+        cancel: authed.admin.htgJobs.cancel.handler(async ({ context, input }) => { await assertSuperAdmin(context); return cancelHtgJob(context.actor, input); }),
+      },
       employees: {
         /** Tạo tài khoản nhân viên mới + gán phòng ban + tạo EmployeeLicense (+N ngày hết hạn). */
         create: authed.admin.employees.create.handler(async ({ context, input }) => {
