@@ -65,6 +65,8 @@ def verified_qc(job,verify_video=True):
  if not video.is_file() or w.digest(manifest)!=r["manifest_sha256"]:raise ValueError("ARTIFACT_CHANGED")
  if verify_video and w.digest(video)!=r["sha256"]:raise ValueError("ARTIFACT_CHANGED")
  if a.get("package_sha256")!=w.digest(verified_private(p/"production_package.json")) or a.get("plan_sha256")!=w.digest(verified_private(p/"edit_plan.json")):raise ValueError("QC_INPUT_CHANGED")
+ package=w.read(p/"production_package.json")
+ if contract.parallel_edit_policy(package) and a.get("config_revision")!=package["config_revision"]:raise ValueError("QC_POLICY_REVISION_MISMATCH")
  return p,r,a,video,manifest
 def verified_qc_bundle(job):
  p,r,a,video,manifest=verified_qc(job)
@@ -81,6 +83,7 @@ def final_thumbnail(job,chosen,thumb):
 def approval(job):
  p,r,a,chosen,video,manifest,thumb=verified_qc_bundle(job)
  if w.state(job)["mode"]=="preview":
+  chosen,thumb=final_thumbnail(job,chosen,thumb)
   return p,r,a,{"thumbnail":chosen},video,manifest,thumb
  duration_error=production_duration_error(a)
  if duration_error:raise ValueError(duration_error)
@@ -676,7 +679,10 @@ def process(job,stage):
    _,rec,a,*_=verified_qc_bundle(job)
    import thumbnail_workflow
    thumbnail_workflow.verified(job)
-   if r["mode"]=="production" or production_enabled(r["scope"]):
+   enabled=production_enabled(r["scope"])
+   if r["mode"]=="production" and not enabled:
+    return w.move(job,"BLOCKED_QC","PRODUCTION_GATE_CLOSED",source=stage)
+   if enabled:
     enqueue_verified_video(job,r,p,rec,a)
    return w.move(job,"PREVIEW_READY" if r["mode"]=="preview" else "READY_FOR_PUBLISH","VERIFIED_AI_THUMBNAIL",artifact=rec["sha256"],source=stage)
   except (OSError,ValueError,KeyError) as error:

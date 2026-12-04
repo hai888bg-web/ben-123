@@ -207,9 +207,72 @@ class PermissionSeparationTests(unittest.TestCase):
                 "plan_sha256": plan_sha,
                 "thumbnail_sha256": _sha(thumb),
                 "qc": {k: {"status": "PASS"} for k in pb.QC_CHECKS},
+                "measurements": {"duration_seconds": 1350.0},
             },
         )
         return job_id
+
+    def test_revision3_qc_waits_for_bound_ai_thumbnail_before_queue(self):
+        import base64
+        import thumbnail_workflow as tw
+        scope, _ = self._register_scope(self.customer_uid, "space-parallel")
+        job = self._seed_qc_approved_job(scope, "production:parallel")
+        jdir = w.safe_job(job)
+        pkg = w.read(jdir / "production_package.json")
+        pkg["config_revision"] = 3
+        _write_private(jdir / "production_package.json", pkg)
+        pkg_sha = w.digest(jdir / "production_package.json")
+        adm = w.read(jdir / "admission.json")
+        adm["package_sha256"] = pkg_sha
+        _write_private(jdir / "admission.json", adm)
+        _write_private(jdir / "edit_plan.json", {"schema_version":"htg.edit-plan.v3","package_sha256":pkg_sha})
+        cert = w.read(jdir / "trusted-qc.json")
+        cert.update(config_revision=3,package_sha256=pkg_sha,plan_sha256=w.digest(jdir/"edit_plan.json"),measurements={"duration_seconds":1440.0})
+        _write_private(jdir / "trusted-qc.json", cert)
+        _write_private(jdir / "render-1/thumbnail-original.jpg", b"\xff\xd8"+b"a"*120+b"\xff\xd9")
+        self.assertEqual(pb.process(job,"QC")["state"],"WAITING_THUMBNAIL")
+        self.assertFalse((jdir/"duy-queue-receipt.json").exists())
+        self.assertEqual(pb.process(job,"WAITING_THUMBNAIL")["state"],"WAITING_THUMBNAIL")
+        doc=tw.input_doc(job)
+        payload={k:doc[k] for k in ("artifact_sha256","original_sha256","package_sha256")}
+        payload["image_base64"]=base64.b64encode(b"\xff\xd8"+b"b"*120+b"\xff\xd9").decode()
+        self.assertEqual(tw.accept(job,scope,payload)["status"],"THUMBNAIL_READY")
+        self.assertEqual(pb.process(job,"WAITING_THUMBNAIL")["state"],"READY_FOR_PUBLISH")
+        queue=w.read(jdir/"duy-queue-receipt.json")
+        self.assertEqual(queue["thumbnail_sha256"],w.digest(jdir/"thumbnail-ai.jpg"))
+        self.assertEqual(w.digest(jdir/"production_package.json"),pkg_sha)
+
+    def test_production_duration_must_match_target_before_queue(self):
+        scope, _ = self._register_scope(self.customer_uid, "space-duration")
+        job_id = self._seed_qc_approved_job(scope, "production:duration-short")
+        jdir = w.safe_job(job_id)
+        cert = json.loads((jdir / "trusted-qc.json").read_text())
+        cert["measurements"]["duration_seconds"] = 830.0
+        _write_private(jdir / "trusted-qc.json", cert)
+        out = pb.process(job_id, "QC")
+        self.assertEqual(out["state"], "WAITING_EDIT_PLAN")
+        self.assertIn("PRODUCTION_DURATION_TARGET_NOT_MET", out["reason"])
+        self.assertTrue(list((jdir / "rejected").glob("*/final-1.mp4")))
+        self.assertFalse((jdir / "duy-queue-receipt.json").exists())
+
+    def test_legacy_ready_short_video_is_quarantined(self):
+        scope, _ = self._register_scope(self.customer_uid, "space-legacy-duration")
+        job_id = self._seed_qc_approved_job(scope, "production:legacy-short")
+        self.assertEqual(pb.process(job_id, "QC")["state"], "READY_FOR_PUBLISH")
+        jdir = w.safe_job(job_id)
+        cert = json.loads((jdir / "trusted-qc.json").read_text())
+        cert["measurements"]["duration_seconds"] = 830.0
+        _write_private(jdir / "trusted-qc.json", cert)
+        with self.assertRaisesRegex(ValueError, "PRODUCTION_DURATION_TARGET_NOT_MET"):
+            pb.approval(job_id)
+        out = pb.process(job_id, "READY_FOR_PUBLISH")
+        self.assertEqual(out["state"], "BLOCKED_QC")
+        self.assertIn("PRODUCTION_DURATION_TARGET_NOT_MET", out["reason"])
+        self.assertTrue((jdir / "final-1.mp4").is_file())
+        self.assertEqual(w.manual_retry(job_id)["state"], "QC")
+        self.assertEqual(pb.process(job_id, "QC")["state"], "WAITING_EDIT_PLAN")
+        self.assertTrue(list((jdir / "rejected").glob("*/duy-queue-receipt.json")))
+        self.assertFalse((jdir / "duy-queue-receipt.json").exists())
 
     def test_licensed_customer_without_youtube_can_create_produce_and_queue_without_schedule(self):
         scope, _ = self._register_scope(self.customer_uid, "space-1")
@@ -304,6 +367,19 @@ class PermissionSeparationTests(unittest.TestCase):
         self.assertEqual(pending[0]["phase"], "SCHEDULED_PENDING_RELEASE")
         self.assertTrue(pb.internal_schedule_verified(w.state(job_id)))
         self.assertTrue(w.summary(scope)[0]["internal_schedule_verified"])
+        # A replacement render updates the same unuploaded reservation, not its slot/key.
+        jdir = w.safe_job(job_id)
+        rec = json.loads((jdir / "render-receipt.json").read_text())
+        cert = json.loads((jdir / "trusted-qc.json").read_text())
+        replacement = {**rec, "sha256": "b" * 64}
+        with self.assertRaisesRegex(ValueError,"QC_ARTIFACT_MISMATCH"):
+            pb.enqueue_verified_video(job_id, w.state(job_id), jdir, replacement, cert)
+        pb.enqueue_verified_video(job_id, w.state(job_id), jdir, replacement, {**cert, "artifact_sha256": replacement["sha256"]})
+        with sqlite3.connect(str(cust_state / "ledger.sqlite")) as conn:
+            rows = conn.execute("SELECT k,metadata FROM release_queue").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], pending[0]["idempotency_key"])
+        self.assertEqual(json.loads(rows[0][1])["artifact_sha256"], replacement["sha256"])
         self.assertFalse((cust_state / "inbox" / job_id).exists())
         with sqlite3.connect(str(cust_state / "ledger.sqlite")) as conn:
             conn.execute("UPDATE release_queue SET phase='RETRY' WHERE k=?", (pending[0]["idempotency_key"],))
