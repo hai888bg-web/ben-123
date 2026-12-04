@@ -170,7 +170,7 @@ def analysis_content(job):
    "cut_points":cut_points,
    "ocr":[{"i":i,"at":round(float(x["time_s"]),1),"text":" | ".join(str(y) for y in (x.get("texts") or []))}
           for i,x in enumerate(ocr)]})
- return {"manifest":man,"opener":package["opener"],"sources":out,"programme_budget":{
+ return {"manifest":man,"package_sha256":man.get("package_sha256"),"analysis_manifest_sha256":rec["manifest_sha256"],"config_revision":package.get("config_revision"),"opener":package["opener"],"sources":out,"programme_budget":{
   "target_duration_seconds":package.get("target_duration_seconds"),
   "planned_excerpt_total_seconds":package.get("planned_excerpt_total_seconds"),
   "estimated_commentary_seconds":(package.get("original_contribution_plan") or {}).get("estimated_commentary_seconds"),
@@ -594,7 +594,7 @@ def handle(req):
  if action=="preview":
   if role!="Sỹ":return {"status":"DENIED"}
   return {"status":"CURRENT_PREVIEW","jobs":[r for r in w.summary(scope) if r["mode"]=="preview"]}
- if action in ("start","retry","warehouse","package","plan"):
+ if action in ("start","retry","warehouse","package","plan","reject"):
   import publisher_bridge
   if not publisher_bridge.software_access_enabled(scope):return {"status":"LICENSE_REQUIRED"}
  if action=="warehouse":
@@ -736,6 +736,14 @@ def handle(req):
  except ValueError:return {"status":"DENIED"}
  if r["scope"]!=scope:return {"status":"DENIED"}
  p=w.safe_job(job)
+ if action=="reject":
+  if role!="Sỹ":return {"status":"DENIED"}
+  payload=coerce_payload(req.get("payload"))
+  if not isinstance(payload,dict) or set(payload)!={"expected_job_revision","reason_code"}:return {"status":"INVALID_PAYLOAD"}
+  try:return w.reject_job(job,scope,payload["expected_job_revision"],payload["reason_code"])
+  except BlockingIOError:return {"status":"JOB_BUSY","job_id":job}
+  except ValueError as error:
+   return {"status":str(error),"job_id":job}
  if action=="retry":
   if role!="Sỹ":return {"status":"DENIED"}
   import publisher_bridge
@@ -847,6 +855,7 @@ def handle(req):
    return {"status":"BLOCKED_ANALYSIS","state":r["state"],"reason":r.get("reason") or "ANALYSIS_RECEIPT_MISSING"}
   try:content=analysis_content(job)
   except (OSError,ValueError,KeyError) as error:return {"status":"BLOCKED_ANALYSIS","state":r["state"],"reason":"ANALYSIS_RECEIPT_INVALID:"+type(error).__name__}
+  identity={k:content.get(k) for k in ("package_sha256","analysis_manifest_sha256","config_revision")}
   query=coerce_payload(req.get("payload"))
   if isinstance(query,dict) and query.get("source_id") is not None:
    sid=query["source_id"]
@@ -862,7 +871,7 @@ def handle(req):
    win_meta=_latest_job_meta(job,fallback=r)
    return {"status":"ANALYSIS_WINDOW","job_id":win_meta["job_id"],"scope":win_meta["scope"],
            "job_revision":win_meta["job_revision"],"revision":win_meta["job_revision"],
-           "source_id":sid,"original_range":[a,b],
+           **identity,"source_id":sid,"original_range":[a,b],
            "transcript":selected,"cut_points":points[:1000],
            "dead_air_intervals":[x for x in src["dead_air_intervals"] if x[1]>=a and x[0]<=b],
            "ocr":[x for x in src["ocr"] if a<=x["at"]<=b]}
@@ -890,7 +899,7 @@ def handle(req):
    w.jsonwrite(ROOT/"receipts"/(rid+".json"),{"request_id":rid,"job_id":src_meta["job_id"],
      "job_revision":src_meta["job_revision"],"revision":src_meta["job_revision"],
      "result":{"status":"ANALYSIS_SOURCE","job_id":src_meta["job_id"],"scope":src_meta["scope"],
-     "job_revision":src_meta["job_revision"],"revision":src_meta["job_revision"],"source":compact},"at":time.time()})
+     "job_revision":src_meta["job_revision"],"revision":src_meta["job_revision"],**identity,"source":compact},"at":time.time()})
    blocks=[]
    step=max(1,len(rows)//6)
    for row in rows[::step][:6]:
@@ -905,7 +914,7 @@ def handle(req):
   ready_meta=_latest_job_meta(job,fallback=r)
   return {"status":"ANALYSIS_READY","job_id":ready_meta["job_id"],"scope":ready_meta["scope"],
     "job_revision":ready_meta["job_revision"],"revision":ready_meta["job_revision"],
-    "manifest":content["manifest"],"opener":content["opener"],
+    **identity,"manifest":content["manifest"],"opener":content["opener"],
     "sources":summary,"plan_rules":PLAN_RULES,"programme_budget":content["programme_budget"],
     "note":"Read each receipt_id; review the actual speech and visual evidence. Use original-time EDL, 20–40% per source on revision 2, target package budget 20–25 minutes. No filler/repeating. Select more eligible action/speech within each source if short; a repeated short plan returns the same job to Trang's warehouse. Historic revision 1 remains advisory."}
  return {"status":"INVALID_ACTION"}

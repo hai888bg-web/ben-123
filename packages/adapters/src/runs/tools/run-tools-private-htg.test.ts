@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PRIVATE_HTG_STATUS_TOOL,
   PRIVATE_HTG_SUBMIT_TOOL,
+  privateHtgRole,
   privateHtgStatus,
   privateHtgSubmit,
   privateHtgSubmitDefinition,
-  privateHtgRole,
 } from "./run-tools-private-htg.js";
 
 let tempRoot: string | null = null;
@@ -136,6 +136,62 @@ describe("run-tools-private-htg", () => {
     expect(res).toMatchObject({ status: "VERIFIED_STATUS", role: "Sỹ" });
   });
 
+  it("keeps explicit warehouse status for Sỹ and Trang but omits its duplicate from specialist and receipt responses", async () => {
+    const { tempRoot: root, userId, spaceId, scope } = await setupBridge();
+    const jobs = [{ id: "htg-" + "a".repeat(32), state: "WAITING_EDIT_PLAN" }];
+    const source_catalog = [{ id: "source-1" }];
+    const request_id = "11111111-1111-4111-8111-111111111111";
+    const result = { status: "ANALYSIS_READY" };
+    await writeFile(
+      path.join(root, "status", `${scope}.json`),
+      JSON.stringify({
+        worker_heartbeat: Date.now() / 1000,
+        jobs,
+        source_catalog,
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(
+      path.join(root, "requests", `${request_id}.json`),
+      JSON.stringify({
+        request_id,
+        userId,
+        spaceId,
+        botId: "bot-huy",
+        action: "analysis",
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(
+      path.join(root, "receipts", `${request_id}.json`),
+      JSON.stringify({
+        request_id,
+        result,
+      }),
+      { mode: 0o600 },
+    );
+    for (const botId of ["bot-sy", "bot-trang", "bot-huy", "bot-duy"]) {
+      const response = await privateHtgStatus(
+        makeCtx({ userId, spaceId, botId }) as never,
+        makeCall(PRIVATE_HTG_STATUS_TOOL, {}) as never,
+      );
+      expect(response).toMatchObject({ jobs });
+      if (botId === "bot-sy" || botId === "bot-trang") {
+        expect(response).toMatchObject({ source_catalog });
+      } else {
+        expect(response).not.toHaveProperty("source_catalog");
+      }
+    }
+    for (const botId of ["bot-sy", "bot-huy"]) {
+      const response = await privateHtgStatus(
+        makeCtx({ userId, spaceId, botId }) as never,
+        makeCall(PRIVATE_HTG_STATUS_TOOL, { request_id }) as never,
+      );
+      expect(response).toMatchObject({ jobs, receipt: { request_id, result } });
+      expect(response).not.toHaveProperty("source_catalog");
+    }
+  });
+
   it("enforces strict userId/spaceId isolation while permitting scoped Sỹ<->Huy and Sỹ->Trang reads", async () => {
     const { tempRoot: root, userId, spaceId } = await setupBridge();
     const reqAnalysisHuy = "11111111-1111-4111-8111-111111111111";
@@ -250,5 +306,139 @@ describe("run-tools-private-htg", () => {
       }) as never,
     );
     expect(syRes).toMatchObject({ status: "INVALID_INPUT" });
+  });
+
+  it("allows only coordinator to submit a revision-bound reject request", async () => {
+    const { tempRoot: root, userId, spaceId } = await setupBridge();
+    const jobId = "htg-" + "d".repeat(32);
+    const props = privateHtgSubmitDefinition.inputSchema.properties as Record<string, { enum?: string[] }>;
+    expect(props.action?.enum).toContain("reject");
+    const args = { action: "reject", job_id: jobId, payload_json: JSON.stringify({ expected_job_revision: 431, reason_code: "REVISION_MISMATCH" }) };
+    const result = await privateHtgSubmit(makeCtx({ userId, spaceId, botId: "bot-sy" }) as never, makeCall(PRIVATE_HTG_SUBMIT_TOOL, args) as never);
+    expect(result).toMatchObject({ status: "RECEIVED_PENDING_VERIFICATION" });
+    const req = JSON.parse(await readFile(path.join(root, "requests", (result as { request_id: string }).request_id + ".json"), "utf8"));
+    expect(req).toMatchObject({ action: "reject", job_id: jobId, payload: { expected_job_revision: 431, reason_code: "REVISION_MISMATCH" } });
+    for (const botId of ["bot-trang", "bot-huy", "bot-duy"]) {
+      await expect(privateHtgSubmit(makeCtx({ userId, spaceId, botId }) as never, makeCall(PRIVATE_HTG_SUBMIT_TOOL, args) as never)).resolves.toMatchObject({ status: "INVALID_INPUT" });
+    }
+    await expect(privateHtgSubmit(makeCtx({ userId, spaceId, botId: "bot-sy" }) as never, makeCall(PRIVATE_HTG_SUBMIT_TOOL, { action: "reject", job_id: jobId }) as never)).resolves.toMatchObject({ status: "INVALID_PAYLOAD" });
+  });
+
+  it("allows Sỹ same-job retry via action=retry or action=start with job_id and retry=true", async () => {
+    const { tempRoot: root, userId, spaceId } = await setupBridge();
+    const jobId = `htg-${"c".repeat(32)}`;
+    const props = privateHtgSubmitDefinition.inputSchema.properties as Record<
+      string,
+      { enum?: string[] }
+    >;
+    expect(props.action?.enum).toContain("retry");
+
+    const directRetry = await privateHtgSubmit(
+      makeCtx({ userId, spaceId, botId: "bot-sy" }) as never,
+      makeCall(PRIVATE_HTG_SUBMIT_TOOL, { action: "retry", job_id: jobId }) as never,
+    );
+    expect(directRetry).toMatchObject({ status: "RECEIVED_PENDING_VERIFICATION" });
+    const directReq = JSON.parse(
+      await readFile(
+        path.join(root, "requests", `${(directRetry as { request_id: string }).request_id}.json`),
+        "utf8",
+      ),
+    );
+    expect(directReq).toMatchObject({ action: "retry", job_id: jobId });
+
+    // Trang cannot invoke retry
+    await expect(
+      privateHtgSubmit(
+        makeCtx({ userId, spaceId, botId: "bot-trang" }) as never,
+        makeCall(PRIVATE_HTG_SUBMIT_TOOL, { action: "retry", job_id: jobId }) as never,
+      ),
+    ).resolves.toMatchObject({ status: "INVALID_INPUT" });
+
+    // Missing or malformed job_id on retry fails cleanly
+    await expect(
+      privateHtgSubmit(
+        makeCtx({ userId, spaceId, botId: "bot-sy" }) as never,
+        makeCall(PRIVATE_HTG_SUBMIT_TOOL, { action: "retry" }) as never,
+      ),
+    ).resolves.toMatchObject({ status: "INVALID_JOB" });
+
+    // start + job_id requires payload.retry === true
+    await expect(
+      privateHtgSubmit(
+        makeCtx({ userId, spaceId, botId: "bot-sy" }) as never,
+        makeCall(PRIVATE_HTG_SUBMIT_TOOL, {
+          action: "start",
+          job_id: jobId,
+          payload_json: JSON.stringify({ mode: "production" }),
+        }) as never,
+      ),
+    ).resolves.toMatchObject({ status: "INVALID_INPUT" });
+
+    const startRetry = await privateHtgSubmit(
+      makeCtx({ userId, spaceId, botId: "bot-sy" }) as never,
+      makeCall(PRIVATE_HTG_SUBMIT_TOOL, {
+        action: "start",
+        job_id: jobId,
+        payload_json: JSON.stringify({ retry: true }),
+      }) as never,
+    );
+    expect(startRetry).toMatchObject({ status: "RECEIVED_PENDING_VERIFICATION" });
+    const startRetryReq = JSON.parse(
+      await readFile(
+        path.join(root, "requests", `${(startRetry as { request_id: string }).request_id}.json`),
+        "utf8",
+      ),
+    );
+    expect(startRetryReq).toMatchObject({
+      action: "start",
+      job_id: jobId,
+      payload: { retry: true },
+    });
+
+    // daily+retry without job_id also works cleanly
+    const dailyRetry = await privateHtgSubmit(
+      makeCtx({ userId, spaceId, botId: "bot-sy" }) as never,
+      makeCall(PRIVATE_HTG_SUBMIT_TOOL, {
+        action: "start",
+        payload_json: JSON.stringify({ mode: "production", daily: true, retry: true }),
+      }) as never,
+    );
+    expect(dailyRetry).toMatchObject({ status: "RECEIVED_PENDING_VERIFICATION" });
+  });
+
+  it("allows Huy windowed analysis payload_json and places worker_online before snap fields", async () => {
+    const { tempRoot: root, userId, spaceId } = await setupBridge();
+    const jobId = `htg-${"d".repeat(32)}`;
+    const res = await privateHtgSubmit(
+      makeCtx({ userId, spaceId, botId: "bot-huy" }) as never,
+      makeCall(PRIVATE_HTG_SUBMIT_TOOL, {
+        action: "analysis",
+        job_id: jobId,
+        payload_json: JSON.stringify({ source_id: "fixture-source-1", start: 10, end: 100 }),
+      }) as never,
+    );
+    expect(res).toMatchObject({ status: "RECEIVED_PENDING_VERIFICATION" });
+    const reqFile = path.join(
+      root,
+      "requests",
+      `${(res as { request_id: string }).request_id}.json`,
+    );
+    expect(JSON.parse(await readFile(reqFile, "utf8"))).toMatchObject({
+      action: "analysis",
+      job_id: jobId,
+      payload: { source_id: "fixture-source-1", start: 10, end: 100 },
+    });
+
+    const status = (await privateHtgStatus(
+      makeCtx({ userId, spaceId, botId: "bot-huy" }) as never,
+      makeCall(PRIVATE_HTG_STATUS_TOOL, {}) as never,
+    )) as Record<string, unknown>;
+    expect(status.worker_online).toBe(true);
+    expect(Object.keys(status).slice(0, 4)).toEqual([
+      "status",
+      "role",
+      "worker_online",
+      "heartbeat_age_seconds",
+    ]);
   });
 });

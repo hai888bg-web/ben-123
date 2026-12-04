@@ -175,4 +175,48 @@ class ProductionPolicyTests(unittest.TestCase):
     self.assertEqual(win["status"],"ANALYSIS_WINDOW")
     self.assertEqual(win["job_id"],job)
     self.assertEqual(win["job_revision"],408)
+ def test_explicit_reject_is_scope_revision_and_role_bound(self):
+  import hashlib,bridge_worker as bw,publisher_bridge as pub,orchestrator
+  with tempfile.TemporaryDirectory() as td:
+   root=pathlib.Path(td);jobs=root/"jobs";jobs.mkdir();db=root/"jobs.sqlite";scope=hashlib.sha256(b"u|s").hexdigest();job="htg-"+"d"*32
+   with sqlite3.connect(db) as c:
+    c.executescript("""CREATE TABLE jobs(id TEXT PRIMARY KEY,scope TEXT,slot TEXT,mode TEXT,version TEXT,state TEXT,reason TEXT,attempt INTEGER,retry_stage TEXT,wake_at REAL,heartbeat REAL,deadline REAL,created REAL,updated REAL);
+    CREATE TABLE events(seq INTEGER PRIMARY KEY,job TEXT,at REAL,old_state TEXT,new_state TEXT,reason TEXT,artifact_sha256 TEXT);""")
+    c.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(job,scope,"test-slot","production","fixture","WAITING_EDIT_PLAN",None,0,None,None,time.time(),time.time()+1200,time.time(),time.time()))
+    c.execute("INSERT INTO events(seq,job,at,old_state,new_state) VALUES(?,?,?,?,?)",(431,job,time.time(),"ANALYZING","WAITING_EDIT_PLAN"))
+   with patch.object(w,"ROOT",root),patch.object(w,"JOBS",jobs),patch.object(w,"DB",db),patch.object(bw,"ROOT",root),patch.object(bw.sr,"get",return_value={"bots":{"sy":"Sỹ","huy":"Huy","trang":"Trang","duy":"Duy"}}),patch.object(pub,"software_access_enabled",return_value=True):
+    p=w.safe_job(job);p.mkdir()
+    w.jsonwrite(p/"production_package.json",{"config_revision":2})
+    w.jsonwrite(p/"analysis-receipt.json",{"manifest_sha256":"a"*64})
+    old_hash=w.digest(p/"production_package.json")
+    req={"userId":"u","spaceId":"s","botId":"sy","action":"reject","job_id":job,"payload":{"expected_job_revision":431,"reason_code":"REVISION_MISMATCH"}}
+    for bot in ("huy","trang","duy"):
+     self.assertEqual(bw.handle({**req,"botId":bot})["status"],"DENIED")
+    self.assertEqual(bw.handle({**req,"spaceId":"other"})["status"],"DENIED")
+    self.assertEqual(bw.handle({**req,"payload":{"expected_job_revision":430,"reason_code":"REVISION_MISMATCH"}})["status"],"STALE_JOB_REVISION")
+    self.assertEqual(bw.handle({**req,"payload":{"expected_job_revision":True,"reason_code":"REVISION_MISMATCH"}})["status"],"INVALID_EXPECTED_REVISION")
+    self.assertEqual(bw.handle({**req,"payload":{"expected_job_revision":431,"reason_code":"ARBITRARY"}})["status"],"INVALID_REASON_CODE")
+    with w.job_lock(job):
+     self.assertEqual(bw.handle(req)["status"],"JOB_BUSY")
+    w.jsonwrite(p/"edit_plan.json",{"fixture":True})
+    self.assertEqual(bw.handle(req)["status"],"NOT_REJECTABLE_ARTIFACT")
+    (p/"edit_plan.json").unlink()
+    self.assertEqual(w.state(job)["state"],"WAITING_EDIT_PLAN")
+    out=bw.handle(req)
+    self.assertEqual(out["status"],"JOB_REJECTED")
+    self.assertEqual(out["previous_revision"],431)
+    self.assertEqual(out["rejected_revision"],432)
+    r=w.state(job)
+    self.assertEqual(r["state"],"BLOCKED_RUNTIME")
+    self.assertEqual(r["reason"],"JOB_REJECTED:REVISION_MISMATCH")
+    self.assertIsNone(r["deadline"])
+    self.assertIsNone(r["wake_at"])
+    self.assertEqual(w.digest(p/"production_package.json"),old_hash)
+    self.assertTrue((p/"analysis-receipt.json").is_file())
+    self.assertEqual(orchestrator.decide(r["state"],r["reason"],1,0,r["retry_stage"])["action"],"escalate_to_operator")
+    self.assertEqual(bw.handle(req)["status"],"STALE_JOB_REVISION")
+    self.assertEqual(w.manual_retry(job)["state"],"WAITING_EDIT_PLAN")
+    w.move(job,"RENDERING",source="WAITING_EDIT_PLAN")
+    request={**req,"payload":{"expected_job_revision":w.latest_job_revision(job)["job_revision"],"reason_code":"REVISION_MISMATCH"}}
+    self.assertEqual(bw.handle(request)["status"],"NOT_REJECTABLE_STATE")
 if __name__=="__main__":unittest.main()

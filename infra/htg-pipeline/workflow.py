@@ -34,7 +34,7 @@ TERMINAL={
 }
 TRANSITIONS={
  "QUEUED":{"RESEARCHING","BLOCKED_ASSET","BLOCKED_RIGHTS","BLOCKED_RUNTIME"},
- "RESEARCHING":{"ASSET_READY","BLOCKED_ASSET","BLOCKED_RIGHTS","RETRY_WAIT","BLOCKED_TIMEOUT"},
+ "RESEARCHING":{"ASSET_READY","BLOCKED_ASSET","BLOCKED_RIGHTS","RETRY_WAIT","BLOCKED_TIMEOUT","BLOCKED_RUNTIME"},
  "ASSET_READY":{"ANALYZING","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_RIGHTS"},
  "ANALYZING":{"WAITING_EDIT_PLAN","RETRY_WAIT","BLOCKED_RUNTIME","BLOCKED_ASSET","BLOCKED_TIMEOUT"},
  "WAITING_EDIT_PLAN":{"RENDERING","RESEARCHING","BLOCKED_QC","BLOCKED_RUNTIME","BLOCKED_ASSET","RETRY_WAIT","BLOCKED_TIMEOUT"},
@@ -374,6 +374,27 @@ def _archive_blocked_package_for_research(job,r):
   if not src.is_symlink() and src.exists():
    os.replace(src,box/name)
  _release_job_case_usage(r["scope"],job)
+def reject_job(job,scope,expected_revision,reason_code):
+ """Hold an idle job atomically, never remove evidence or interrupt media/upload."""
+ if type(expected_revision) is not int or expected_revision<1:raise ValueError("INVALID_EXPECTED_REVISION")
+ if reason_code not in ("REVISION_MISMATCH","MISSING_EVIDENCE","INVALID_PACKAGE","OPERATOR_HOLD"):raise ValueError("INVALID_REASON_CODE")
+ # Scope binding must also be rechecked inside the transaction.
+ if state(job)["scope"]!=scope:raise ValueError("DENIED")
+ with job_lock(job),db() as con:
+  con.execute("BEGIN IMMEDIATE")
+  r=row(con,job);old=r["state"]
+  if r["scope"]!=scope:raise ValueError("DENIED")
+  rev=con.execute("SELECT MAX(seq) FROM events WHERE job=?",(job,)).fetchone()[0]
+  if rev!=expected_revision:raise ValueError("STALE_JOB_REVISION")
+  p=safe_job(job)
+  if old not in ("QUEUED","RESEARCHING","WAITING_EDIT_PLAN"):raise ValueError("NOT_REJECTABLE_STATE")
+  if any((p/name).exists() for name in ("edit_plan.json","render-receipt.json","trusted-qc.json","duy-queue-receipt.json","duy-release-receipt.json")):raise ValueError("NOT_REJECTABLE_ARTIFACT")
+  if old in ("QUEUED","RESEARCHING") and any((p/name).exists() for name in ("candidate-package.json","production_package.json","analysis-receipt.json")):raise ValueError("NOT_REJECTABLE_ARTIFACT")
+  t=now();reason="JOB_REJECTED:"+reason_code
+  con.execute("UPDATE jobs SET state='BLOCKED_RUNTIME',reason=?,retry_stage=?,wake_at=NULL,deadline=NULL,heartbeat=?,updated=? WHERE id=?",(reason,old,t,t,job))
+  event=con.execute("INSERT INTO events(job,at,old_state,new_state,reason) VALUES(?,?,?,?,?)",(job,t,old,"BLOCKED_RUNTIME",reason))
+  return {"status":"JOB_REJECTED","job_id":job,"scope":scope,"state":"BLOCKED_RUNTIME","reason":reason,"previous_revision":rev,"rejected_revision":event.lastrowid,"job_revision":event.lastrowid}
+
 def manual_retry(job,target_stage=None,reason="MANUAL_RETRY"):
  with job_lock(job):
   r=state(job);old=r["state"]
@@ -948,6 +969,7 @@ def summary(scope=None):
   case_id=rev_usage.get(r["id"])
   video_id=None
   plan_rejection=qc_summary=duy_stage=duy_upload=release_status=source_deficit=outcome=None
+  package_sha256=analysis_manifest_sha256=config_revision=None
   try:
    p=safe_job(r["id"])
    cand_p=p/"candidate-package.json"
@@ -960,7 +982,13 @@ def summary(scope=None):
    has_render=(p/"render-receipt.json").is_file()
    has_trusted_qc=(p/"trusted-qc.json").is_file()
    pkg=_safe_json_read(pkg_p) or _safe_json_read(cand_p)
+   if has_package:
+    package_sha256=digest(pkg_p)
+   if has_analysis:
+    analysis_rec=_safe_json_read(p/"analysis-receipt.json")
+    if isinstance(analysis_rec,dict):analysis_manifest_sha256=analysis_rec.get("manifest_sha256")
    if isinstance(pkg,dict):
+    config_revision=pkg.get("config_revision")
     video_id=pkg.get("video_id")
     if pkg.get("case_id"):case_id=pkg.get("case_id")
    if r["state"] in ("RESEARCHING","BLOCKED_ASSET"):
@@ -1053,6 +1081,10 @@ def summary(scope=None):
    **{k:r[k] for k in ("id","mode","state","attempt","retry_stage","wake_at","heartbeat","deadline","updated","version","slot")},
    "reason":reason,
    "job_revision":r.get("job_revision"),
+   "scope":jscope,
+   "package_sha256":package_sha256,
+   "analysis_manifest_sha256":analysis_manifest_sha256,
+   "config_revision":config_revision,
    "responsible_bot":owner,
    "case_id":case_id,
    "video_id":video_id,
