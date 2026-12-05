@@ -169,9 +169,10 @@ def build_logo_blur_filter(
     parts = [f"[0:v]split={n + 1}[base]{split_labels}"]
     prev = "[base]"
     for i, (x, y, w, h) in enumerate(valid):
-        r = max(2, min(int(blur_radius), max(2, min(w, h) // 2 - 1)))
+        luma_r = max(2, min(int(blur_radius), max(2, min(w, h) // 2 - 1)))
+        chroma_r = max(1, min(luma_r, max(1, min(w, h) // 4 - 1)))
         out_lbl = "[vout]" if i == n - 1 else f"[tmp{i}]"
-        parts.append(f"[b{i}]crop={w}:{h}:{x}:{y},boxblur={r}:2[logo{i}]")
+        parts.append(f"[b{i}]crop={w}:{h}:{x}:{y},boxblur={luma_r}:2:{chroma_r}:2[logo{i}]")
         parts.append(f"{prev}[logo{i}]overlay={x}:{y}{out_lbl}")
         prev = out_lbl
     return ";".join(parts)
