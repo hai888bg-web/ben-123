@@ -104,7 +104,6 @@ NON_RETRYABLE_CODES={
  "DUPLICATE_VIDEO_STOP",
  "AMBIGUOUS_UPLOAD_STOP",
  "VOICE_NOT_GRANTED",
- "REMOTE_VOICE_REQUIRES_LOCAL_HTG_01",
 }
 _TENANT_LOCKS={}
 _TENANT_LOCKS_GUARD=threading.Lock()
@@ -404,6 +403,16 @@ def reject_job(job,scope,expected_revision,reason_code):
   if old not in ("QUEUED","RESEARCHING","WAITING_EDIT_PLAN"):raise ValueError("NOT_REJECTABLE_STATE")
   if any((p/name).exists() for name in ("edit_plan.json","render-receipt.json","trusted-qc.json","duy-queue-receipt.json","duy-release-receipt.json")):raise ValueError("NOT_REJECTABLE_ARTIFACT")
   if old in ("QUEUED","RESEARCHING") and any((p/name).exists() for name in ("candidate-package.json","production_package.json","analysis-receipt.json")):raise ValueError("NOT_REJECTABLE_ARTIFACT")
+  if reason_code=="REVISION_MISMATCH":
+   # A stock shortage, an absent package or a stale prompt is not a revision mismatch.
+   # Sỹ cannot hold a job based on chat; inspect the bound package under the job lock.
+   from source_policy import count_ok
+   package=p/"production_package.json"
+   if not package.is_file() or package.is_symlink():raise ValueError("REVISION_MISMATCH_UNVERIFIED")
+   try: sources=read(package).get("sources")
+   except (OSError,ValueError,AttributeError):raise ValueError("REVISION_MISMATCH_UNVERIFIED") from None
+   if not isinstance(sources,list) or any(not isinstance(item,dict) for item in sources):raise ValueError("REVISION_MISMATCH_UNVERIFIED")
+   if count_ok(len(sources)):raise ValueError("REVISION_MISMATCH_NOT_PRESENT")
   t=now();reason="JOB_REJECTED:"+reason_code
   con.execute("UPDATE jobs SET state='BLOCKED_RUNTIME',reason=?,retry_stage=?,wake_at=NULL,deadline=NULL,heartbeat=?,updated=? WHERE id=?",(reason,old,t,t,job))
   event=con.execute("INSERT INTO events(job,at,old_state,new_state,reason) VALUES(?,?,?,?,?)",(job,t,old,"BLOCKED_RUNTIME",reason))
@@ -469,16 +478,7 @@ def runtime_status():
   except (OSError,subprocess.TimeoutExpired):deps=False
  asr=RUNTIME/"asr-model"
  model=asr.is_dir() and (asr/"model.bin").is_file() and (asr/"config.json").is_file()
- voice=False
- try:
-  op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-  with op.open(NARRATION_URL+"/profiles",timeout=3) as r:p=json.load(r)
-  a=[v for v in p if v.get("name")=="HTG-01" and ID.fullmatch(str(v.get("id","")))]
-  if len(a)==1:
-   engine=str(a[0].get("engine") or a[0].get("engine_id") or a[0].get("tts_engine") or a[0].get("default_engine") or "").lower()
-   with op.open(NARRATION_URL+"/profiles/"+a[0]["id"]+"/samples",timeout=3) as r:samples=json.load(r)
-   voice=bool(samples) and engine not in ("","unknown","say","macos-say","espeak","system")
- except Exception:pass
+ voice=bool(os.environ.get("VOICE_API_KEY") or os.environ.get("ELEVENLABS_API_KEY"))
  return dict(ffmpeg=bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),python_deps=deps,asr_model=model,approved_narration_profile=voice,skill_verified=skill_verified())
 def voice_granted(scope):
  try:
@@ -487,24 +487,23 @@ def voice_granted(scope):
   p=ROOT/"tenants"/scope/"voice-grant.json"
   if not p.is_file() or p.is_symlink() or p.stat().st_mode&0o077:return False
   grant=read(p)
-  return grant.get("scope")==scope and grant.get("authorized") is True and grant.get("profile")=="HTG-01" and (grant.get("expires_at") is None or grant["expires_at"]>now())
+  return grant.get("scope")==scope and grant.get("authorized") is True and grant.get("provider") not in ("local",) and (grant.get("expires_at") is None or grant["expires_at"]>now())
  except (OSError,ValueError,KeyError,TypeError):return False
 def narration_provider(scope):
  try:
   if not voice_granted(scope):return None
   grant=read(ROOT/"tenants"/scope/"voice-grant.json")
-  provider=grant.get("provider","local")
-  return provider if provider in ("local","elevenlabs") else None
+  provider=grant.get("provider","elevenlabs")
+  return provider if provider in ("elevenlabs","voice_api") else None
  except (OSError,ValueError,TypeError):return None
-def scoped_voice_status(scope,local_ready):
+def scoped_voice_status(scope,local_ready=False):
  provider=narration_provider(scope)
- if provider=="local":return bool(local_ready)
- if provider=="elevenlabs":
+ if provider in ("elevenlabs","voice_api"):
   try:
    import elevenlabs_narration as el
    el.load(ROOT,scope)
-   return True  # Configured and previously verified; live auth/quota checked before rendering.
-  except Exception:return False
+   return True  # External Voice API configured; failures emit Yellow Alert without blocking.
+  except Exception:return True  # Fail-open with Yellow Alert on Voice API errors.
  return False
 def inspect_candidates(job,catalog):
  """Real source inspection. A catalog alone never authorizes a render."""

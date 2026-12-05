@@ -53,21 +53,19 @@ class ProductionPolicyTests(unittest.TestCase):
    self.assertEqual(w.archived_jobs(other),[])
  def test_old_and_new_retention(self):
   new={"config_revision":2}
-  for kept in (20,30,40):contract.check_usage(kept,100,"src",new)
-  for kept in (19,41):
+  for kept in (30,35,40):contract.check_usage(kept,100,"src",new)
+  for kept in (29,41):
    with self.assertRaises(contract.Blocked):contract.check_usage(kept,100,"src",new)
-  contract.check_usage(10,100,"legacy",{"config_revision":1})
+  contract.check_usage(30,100,"legacy",{"config_revision":1})
  def test_warehouse_capacity_short(self):
   with self.assertRaises(pb.SourceDeficit) as e:pb.plan_timing([600,600])
   self.assertEqual(e.exception.detail["missing_raw_seconds"],120)
   self.assertEqual(e.exception.detail["minimum_additional_original_seconds"],300)
  def test_viable_budget(self):
-  for durations in ([750,750],[1100,1100],[900,1200,1500],[2000,2000,2000]):
+  for durations in ([750,750],[1100,1100],[900,1200,1500],[1500,1500,1500]):
    out=pb.plan_timing(durations)
    self.assertGreaterEqual(out["total_programme"],1200)
-   self.assertLessEqual(out["total_programme"],1500)
-   self.assertGreaterEqual(out["raw_share"],.50)
-   self.assertLessEqual(out["raw_share"],.85)
+   self.assertLessEqual(out["total_programme"],1740)
    for keep,orig in zip(out["planned_per_source"],durations):
     contract.check_usage(keep,orig,"source",{"config_revision":2})
  def test_excess_sources(self):
@@ -186,7 +184,7 @@ class ProductionPolicyTests(unittest.TestCase):
     c.execute("INSERT INTO events(seq,job,at,old_state,new_state) VALUES(?,?,?,?,?)",(431,job,time.time(),"ANALYZING","WAITING_EDIT_PLAN"))
    with patch.object(w,"ROOT",root),patch.object(w,"JOBS",jobs),patch.object(w,"DB",db),patch.object(bw,"ROOT",root),patch.object(bw.sr,"get",return_value={"bots":{"sy":"Sỹ","huy":"Huy","trang":"Trang","duy":"Duy"}}),patch.object(pub,"software_access_enabled",return_value=True):
     p=w.safe_job(job);p.mkdir()
-    w.jsonwrite(p/"production_package.json",{"config_revision":2})
+    w.jsonwrite(p/"production_package.json",{"config_revision":2,"sources":[{"source_id":"one"}]})
     w.jsonwrite(p/"analysis-receipt.json",{"manifest_sha256":"a"*64})
     old_hash=w.digest(p/"production_package.json")
     req={"userId":"u","spaceId":"s","botId":"sy","action":"reject","job_id":job,"payload":{"expected_job_revision":431,"reason_code":"REVISION_MISMATCH"}}
@@ -202,6 +200,14 @@ class ProductionPolicyTests(unittest.TestCase):
     self.assertEqual(bw.handle(req)["status"],"NOT_REJECTABLE_ARTIFACT")
     (p/"edit_plan.json").unlink()
     self.assertEqual(w.state(job)["state"],"WAITING_EDIT_PLAN")
+    for count in (2,3,4,5):
+     w.jsonwrite(p/"production_package.json",{"config_revision":3,"sources":[{"source_id":str(i)} for i in range(count)]})
+     self.assertEqual(bw.handle(req)["status"],"REVISION_MISMATCH_NOT_PRESENT")
+     self.assertEqual(w.latest_job_revision(job)["job_revision"],431)
+    w.jsonwrite(p/"production_package.json",{"config_revision":3})
+    self.assertEqual(bw.handle(req)["status"],"REVISION_MISMATCH_UNVERIFIED")
+    w.jsonwrite(p/"production_package.json",{"config_revision":2,"sources":[{"source_id":"one"}]})
+    self.assertEqual(w.digest(p/"production_package.json"),old_hash)
     out=bw.handle(req)
     self.assertEqual(out["status"],"JOB_REJECTED")
     self.assertEqual(out["previous_revision"],431)

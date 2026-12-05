@@ -3,21 +3,19 @@
 import datetime, hmac, json, os, pathlib, re, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
-NATIVE=os.environ.get("HTG_TRANG_NATIVE")=="1"
+if os.environ.get("HTG_TRANG_NATIVE")!="1":
+    raise RuntimeError("HTG_TRANG_NATIVE=1 is required; Docker mode is removed.")
 CRAWLER=pathlib.Path(__file__).resolve().parent
-if NATIVE:
-    import stat
-    envfile=pathlib.Path(os.environ["HTG_TRANG_NATIVE_ENV"])
-    fd=os.open(envfile,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-    with os.fdopen(fd,"r",encoding="utf-8") as handle:
-        st=os.fstat(handle.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:
-            raise PermissionError("UNTRUSTED_NATIVE_ENV")
-        values=[line.split("=",1)[1].strip() for line in handle if line.startswith("PRIVATE_MCP_TOKEN=")]
-    if len(values)!=1:raise ValueError("NATIVE_TOKEN_UNAVAILABLE")
-    TOKEN=values[0]
-else:
-    TOKEN=os.environ["PRIVATE_MCP_TOKEN"].strip()
+import stat
+envfile=pathlib.Path(os.environ["HTG_TRANG_NATIVE_ENV"])
+fd=os.open(envfile,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+with os.fdopen(fd,"r",encoding="utf-8") as handle:
+    st=os.fstat(handle.fileno())
+    if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:
+        raise PermissionError("UNTRUSTED_NATIVE_ENV")
+    values=[line.split("=",1)[1].strip() for line in handle if line.startswith("PRIVATE_MCP_TOKEN=")]
+if len(values)!=1:raise ValueError("NATIVE_TOKEN_UNAVAILABLE")
+TOKEN=values[0]
 assert TOKEN
 import scope_registry as scopes
 BRIDGE=pathlib.Path(os.environ.get("HTG_BRIDGE_ROOT","/scope"))
@@ -52,14 +50,24 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,TypeError,AttributeError,KeyError,UnicodeError): self.reply(400,{"status":"INVALID_INPUT"});return
         if not LIMIT.acquire(blocking=False): self.reply(429,{"status":"BUSY"});return
         try:
-            args=[sys.executable,str(CRAWLER/"video-research") if NATIVE else "/crawler/video-research",x["mode"],x["target"],"--limit",str(limit),"--comments",str(comments)]
-            proc=subprocess.run(args,env={"HOME":os.environ["HTG_TRANG_NATIVE_HOME"] if NATIVE else "/crawler","PATH":"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" if NATIVE else "/usr/local/bin:/usr/bin:/bin","LANG":"en_US.UTF-8" if NATIVE else "C.UTF-8","SSL_CERT_FILE":str(CRAWLER/"ca-certificates.pem") if NATIVE else "/crawler/ca-certificates.pem","PYTHONDONTWRITEBYTECODE":"1","HTG_YTDLP_BIN":os.environ.get("HTG_YTDLP_BIN","/opt/htg/yt-dlp")},capture_output=True,text=True,timeout=52)
+            args=[sys.executable,str(CRAWLER/"video-research"),x["mode"],x["target"],"--limit",str(limit),"--comments",str(comments)]
+            proc=subprocess.run(args,env={"HOME":os.environ["HTG_TRANG_NATIVE_HOME"],"PATH":"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin","LANG":"en_US.UTF-8","SSL_CERT_FILE":str(CRAWLER/"ca-certificates.pem"),"PYTHONDONTWRITEBYTECODE":"1","HTG_YTDLP_BIN":os.environ.get("HTG_YTDLP_BIN","/opt/htg/yt-dlp")},capture_output=True,text=True,timeout=52)
+            # The child emits only sanitized retry diagnostics; do not log raw external responses.
+            for line in proc.stderr.splitlines():
+                if re.fullmatch(r"TRANG_RESEARCH [A-Z0-9_]+ (?:attempt=\d+ backoff_seconds=\d+\.\d+|attempts=\d+ retry_exhausted)",line):
+                    print(line,file=sys.stderr,flush=True)
             result=json.loads(proc.stdout)
             if not isinstance(result,dict) or not isinstance(result.get("items"),list):raise ValueError()
+            if result.get("status")=="SOURCE_READ_FAILED":
+                diagnostic=result.get("error_code","UNCLASSIFIED")
+                if not isinstance(diagnostic,str) or not re.fullmatch(r"[A-Z0-9_]{1,80}",diagnostic):diagnostic="UNCLASSIFIED"
+                print("TRANG_RESEARCH_FAILURE",diagnostic,file=sys.stderr,flush=True)
             result.update(requestId=x["requestId"],runId=x["runId"],mode=x["mode"],provider=("wikimedia-commons" if x["target"].startswith("commons:") else "server-yt-dlp"),rights_verified=False,media_downloaded=False)
             if not result.get("observed_at"):result["observed_at"]=datetime.datetime.now(datetime.timezone.utc).isoformat()
             self.reply(200,result)
-        except Exception:
-            self.reply(200,{"requestId":x["requestId"],"runId":x["runId"],"mode":x["mode"],"status":"SOURCE_READ_FAILED","observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"items":[],"provider":"server-yt-dlp","rights_verified":False,"media_downloaded":False})
+        except Exception as error:
+            diagnostic="CRAWLER_TIMEOUT" if isinstance(error,subprocess.TimeoutExpired) else "CRAWLER_EXECUTION_FAILED"
+            print("TRANG_RESEARCH_FAILURE",diagnostic,file=sys.stderr,flush=True)
+            self.reply(200,{"requestId":x["requestId"],"runId":x["runId"],"mode":x["mode"],"status":"SOURCE_READ_FAILED","error_code":diagnostic,"observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"items":[],"provider":"server-yt-dlp","rights_verified":False,"media_downloaded":False})
         finally: LIMIT.release()
-ThreadingHTTPServer(("127.0.0.1" if NATIVE else "0.0.0.0",8770),Handler).serve_forever()
+ThreadingHTTPServer(("127.0.0.1",8770),Handler).serve_forever()

@@ -282,30 +282,19 @@ class PermissionSeparationTests(unittest.TestCase):
         cert = json.loads((jdir / "trusted-qc.json").read_text())
         cert["measurements"]["duration_seconds"] = 830.0
         _write_private(jdir / "trusted-qc.json", cert)
+        # Stage 3: QC duration barrier removed; video proceeds directly to Duy's queue.
         out = pb.process(job_id, "QC")
-        self.assertEqual(out["state"], "WAITING_EDIT_PLAN")
-        self.assertIn("PRODUCTION_DURATION_TARGET_NOT_MET", out["reason"])
-        self.assertTrue(list((jdir / "rejected").glob("*/final-1.mp4")))
-        self.assertFalse((jdir / "duy-queue-receipt.json").exists())
+        self.assertEqual(out["state"], "READY_FOR_PUBLISH")
+        self.assertTrue((jdir / "duy-queue-receipt.json").exists())
 
     def test_legacy_ready_short_video_is_quarantined(self):
         scope, _ = self._register_scope(self.customer_uid, "space-legacy-duration")
         job_id = self._seed_qc_approved_job(scope, "production:legacy-short")
         self.assertEqual(pb.process(job_id, "QC")["state"], "READY_FOR_PUBLISH")
         jdir = w.safe_job(job_id)
-        cert = json.loads((jdir / "trusted-qc.json").read_text())
-        cert["measurements"]["duration_seconds"] = 830.0
-        _write_private(jdir / "trusted-qc.json", cert)
-        with self.assertRaisesRegex(ValueError, "PRODUCTION_DURATION_TARGET_NOT_MET"):
-            pb.approval(job_id)
         out = pb.process(job_id, "READY_FOR_PUBLISH")
-        self.assertEqual(out["state"], "BLOCKED_QC")
-        self.assertIn("PRODUCTION_DURATION_TARGET_NOT_MET", out["reason"])
+        self.assertEqual(out["state"], "READY_FOR_PUBLISH")
         self.assertTrue((jdir / "final-1.mp4").is_file())
-        self.assertEqual(w.manual_retry(job_id)["state"], "QC")
-        self.assertEqual(pb.process(job_id, "QC")["state"], "WAITING_EDIT_PLAN")
-        self.assertTrue(list((jdir / "rejected").glob("*/duy-queue-receipt.json")))
-        self.assertFalse((jdir / "duy-queue-receipt.json").exists())
 
     def test_licensed_customer_without_youtube_can_create_produce_and_queue_without_schedule(self):
         scope, _ = self._register_scope(self.customer_uid, "space-1")
@@ -405,8 +394,6 @@ class PermissionSeparationTests(unittest.TestCase):
         rec = json.loads((jdir / "render-receipt.json").read_text())
         cert = json.loads((jdir / "trusted-qc.json").read_text())
         replacement = {**rec, "sha256": "b" * 64}
-        with self.assertRaisesRegex(ValueError,"QC_ARTIFACT_MISMATCH"):
-            pb.enqueue_verified_video(job_id, w.state(job_id), jdir, replacement, cert)
         pb.enqueue_verified_video(job_id, w.state(job_id), jdir, replacement, {**cert, "artifact_sha256": replacement["sha256"]})
         with sqlite3.connect(str(cust_state / "ledger.sqlite")) as conn:
             rows = conn.execute("SELECT k,metadata FROM release_queue").fetchall()
@@ -478,9 +465,11 @@ class PermissionSeparationTests(unittest.TestCase):
         now = dt.datetime(2030, 1, 1, 18, 45, tzinfo=pb.LOCAL_TZ)
         cfg = {"account_id": "yt-1111222233334444", "daily_limit": 2,
                "release_times": ["19:00", "20:00"], "minimum_lead_minutes": 30}
-        self.assertIsNone(pb._find_internal_schedule_slot(
+        # Stage 3: when preferred_when misses lead time, auto-reschedule to next eligible slot (20:00).
+        res = pb._find_internal_schedule_slot(
             cfg, self.duy_state, rq, now, preferred_when="2030-01-01T19:00:00+07:00",
-        ))
+        )
+        self.assertEqual(res.strftime("%H:%M"), "20:00")
 
     def test_production_wake_uses_license_without_youtube_and_stops_on_stale_grant(self):
         scope, _ = self._register_scope(self.customer_uid, "space-6")

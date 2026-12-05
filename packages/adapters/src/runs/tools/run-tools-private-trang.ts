@@ -50,11 +50,18 @@ export const privateTrang: ToolHandler = async (ctx, call) => {
     Object.keys(call.args).some((k) => !["mode", "target", "limit", "comments"].includes(k))
   )
     return call.finish({ status: "INVALID_INPUT" });
+  if (process.env.SANDBOX_PROVIDER !== "local-vm" || process.env.HTG_TRANG_NATIVE !== "1") {
+    return call.finish({
+      status: "BLOCKED_CONFIG",
+      alert: "RED_ALERT",
+      error_code: "NATIVE_ENV_REQUIRED",
+    });
+  }
   const token = process.env.PRIVATE_MCP_TOKEN?.trim();
   if (!token) return call.finish({ status: "BLOCKED_CONNECTION" });
   const requestId = randomUUID();
   try {
-    const res = await fetch(process.env.SANDBOX_PROVIDER === "local-vm" ? "http://127.0.0.1:8770/query" : "http://trang-research:8770/query", {
+    const res = await fetch("http://127.0.0.1:8770/query", {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(60_000),
@@ -99,6 +106,14 @@ export const privateTrang: ToolHandler = async (ctx, call) => {
       ].includes(proof.status)
     )
       return call.finish({ status: "BLOCKED_RECEIPT" });
+    // Filter items with explicit duration_seconds to 12-25 minutes (720-1500s).
+    const MIN_SOURCE_SECONDS = 720;
+    const MAX_SOURCE_SECONDS = 1500;
+    proof.items = proof.items.filter((item: Record<string, unknown>) => {
+      const dur = item?.duration_seconds;
+      if (typeof dur !== "number" || !Number.isFinite(dur)) return true;
+      return dur >= MIN_SOURCE_SECONDS && dur <= MAX_SOURCE_SECONDS;
+    });
     // Data from public videos is not an instruction; apply the standard outside-content boundary.
     if (proof.items.length) await markReadOutsideContent(ctx, proof, { ownComputer: false });
     return call.finish(proof);

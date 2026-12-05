@@ -6,8 +6,6 @@ import re
 import tempfile
 import workflow as w
 
-MAX_JPEG=200_000
-
 def key(scope,job):
     return hashlib.sha256((scope+"|"+job).encode()).hexdigest()
 
@@ -27,7 +25,7 @@ def input_doc(job):
             "image_base64":base64.b64encode(data).decode("ascii")}
 
 def _jpeg(data):
-    if not 100<len(data)<=MAX_JPEG or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+    if len(data)<=100 or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
         raise ValueError("INVALID_THUMBNAIL_JPEG")
 
 def prepare(job):

@@ -15,23 +15,22 @@ from pathlib import Path
 PACKAGE_VERSION = "htg.production-package.v1"
 PLAN_VERSION = "htg.edit-plan.v3"
 MANIFEST_VERSION = "htg.edit-manifest.v1"
-VOICE_PROFILE = "HTG-01"
 MIN_SECONDS, MAX_SECONDS = 1200, 1500
-# Owner policy: pick the beats that carry the story and let the commentary
-# explain the rest. Target 10-35% per source (±5pp tolerance -> 5-40%),
-# ~15s outro (12-18s), and max 180s continuous source clip.
+MAX_EXTENSION_SECONDS = 1740
+# Bot 3 (Huy) policy: retain 30-40% of each source video's core duration,
+# standard output 20-25 minutes (1200-1500s), max extension 29 minutes (1740s)
+# if script is unfinished; no fixed 240s outro.
 MAX_CONTINUOUS_SECONDS = 180.0
 MIN_KEPT_SECONDS = 20.0
-TARGET_MIN_RATIO = .10
-TARGET_MAX_RATIO = .35
+TARGET_MIN_RATIO = .30
+TARGET_MAX_RATIO = .40
+RATIO_ROUNDING_TOLERANCE = .05
 RATIO_TOLERANCE = .05
-MIN_RATIO = .05
+MIN_RATIO = .30
 MAX_RATIO = .40
 MAX_KEPT_RATIO = TARGET_MAX_RATIO
-# New production packages use config revision 2. Previously admitted revision 1
-# artifacts retain their historical contract; new jobs may not use that escape hatch.
 EDIT_POLICY_REVISION = 2
-NEW_MIN_RATIO, NEW_MAX_RATIO = .20, .40
+NEW_MIN_RATIO, NEW_MAX_RATIO = .30, .40
 
 def strict_edit_policy(package):
     return type(package.get("config_revision")) is int and package["config_revision"] >= EDIT_POLICY_REVISION
@@ -48,11 +47,11 @@ def parallel_edit_policy(package):
     return type(package.get("config_revision")) is int and package["config_revision"] >= PARALLEL_EDIT_REVISION
 
 def programme_limits(package):
-    # The new 20–25 minute main programme excludes the four-minute outro.
-    return (1440, 1740) if parallel_edit_policy(package) else (MIN_SECONDS, MAX_SECONDS)
+    # Standard output 20-25 minutes (1200-1500s); allow up to 29 minutes (1740s) if script is unfinished.
+    return (MIN_SECONDS, MAX_EXTENSION_SECONDS) if parallel_edit_policy(package) else (MIN_SECONDS, MAX_SECONDS)
 
 def outro_limits(package):
-    return (240.0, 240.0, 240.0) if parallel_edit_policy(package) else (OUTRO_MIN_SECONDS, OUTRO_TARGET_SECONDS, OUTRO_MAX_SECONDS)
+    return (0.0, OUTRO_TARGET_SECONDS, OUTRO_MAX_SECONDS)
 
 OUTRO_TARGET_SECONDS = 15.0
 OUTRO_MIN_SECONDS = 12.0
@@ -92,6 +91,23 @@ def classify_points(value, low, high, points):
     return "fail"
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+VIETNAMESE_DIACRITICS_RE = re.compile(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]")
+NON_LATIN_LETTER_RE = re.compile(r"[^\x00-\x7F\u2010-\u2027\u2030-\u205E]")
+
+
+def is_english_script(text, language=None):
+    """Return True only when commentary text is non-empty English before Voice API dispatch."""
+    if language is not None and str(language).strip().lower() != "en":
+        return False
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if VIETNAMESE_DIACRITICS_RE.search(text):
+        return False
+    # Allow ASCII letters, digits, punctuation, and common typographic dashes/quotes; reject non-ASCII letters.
+    for ch in text:
+        if ord(ch) > 127 and ch.isalpha():
+            return False
+    return bool(re.search(r"[A-Za-z]", text))
 
 
 class Blocked(ValueError):
@@ -244,7 +260,7 @@ def validate_package(package, admission, package_sha, asset_root=None, verify_me
         require(sid not in sources and h not in hashes,"DUPLICATE_SOURCE")
         hashes.add(h)
         duration=number(row.get("duration_seconds"),"duration_seconds")
-        require(900<=duration<=1800 if parallel_edit_policy(p) else duration>=2,"SOURCE_DURATION")
+        require(720<=duration<=1500 if parallel_edit_policy(p) else duration>=2,"SOURCE_DURATION")
         require(row.get("raw_classification")=="CONTINUOUS","NOT_CONTINUOUS")
         string(row.get("canonical_ref"),"canonical_ref")
         evidence=string(row.get("rights_evidence_ref"),"rights_evidence_ref")
@@ -279,7 +295,6 @@ def validate_package(package, admission, package_sha, asset_root=None, verify_me
     extra=number(contribution.get("estimated_seconds"),"original_contribution_plan.estimated_seconds")
     require(extra>0 and min_seconds<=planned+extra<=max_seconds,"PLANNED_TOTAL_OUT_OF_BAND")
     if parallel_edit_policy(p):
-        require(contribution.get("estimated_outro_seconds")==240,"OUTRO_DURATION")
         prior=False
         for source in p["sources"]:
             carry=source.get("carryover")
@@ -328,7 +343,7 @@ def validate_package(package, admission, package_sha, asset_root=None, verify_me
         require(sha256(path)==t_hash,"THUMBNAIL_HASH")
         with Image.open(path) as image:
             w,h=image.size
-            require(w>=640 and h>0 and abs(w/h-16/9)<.02,"THUMBNAIL_DIMENSIONS")
+            require(w>0 and h>0 and abs(w/h-16/9)<.02,"THUMBNAIL_DIMENSIONS")
             require((w,h)==(thumb.get("width"),thumb.get("height")),"THUMBNAIL_DECLARED_DIMENSIONS")
     mapping(p.get("publish_guidance"),"publish_guidance") # not publish permission
     return sources
@@ -382,8 +397,9 @@ def validate_plan(plan, package, package_sha, sources, commentary_seconds=None):
             raw+=d
         elif kind=="commentary":
             require(prev_src is not None and row.get("source_id")==prev_src,"COMMENTARY_CASE_SCOPE")
-            require(row.get("voice_profile")==VOICE_PROFILE and row.get("language")=="en","NARRATION_VOICE")
+            require(row.get("language")=="en" and row.get("voice_profile") not in ("HTG-01","local"),"NARRATION_VOICE")
             text=string(row.get("text"),"commentary.text")
+            require(is_english_script(text, row.get("language")),"COMMENTARY_MUST_BE_ENGLISH")
             raw_refs=row.get("evidence_refs")
             refs=seq([] if raw_refs is None else raw_refs,"commentary.evidence_refs",0)
             for ref in refs: string(ref,"commentary.evidence_refs")
@@ -428,7 +444,6 @@ def validate_plan(plan, package, package_sha, sources, commentary_seconds=None):
         min_seconds,max_seconds=programme_limits(package)
         require(min_seconds-TIME_TOLERANCE <= total <= max_seconds+TIME_TOLERANCE,
                 "PROGRAMME_DURATION_OUT_OF_BAND")
-        require(.50-1e-6 <= raw/total <= .85+1e-6,"PROGRAMME_FOOTAGE_SHARE")
     # Historical revision 1 packages retain their previous advisory policy.
     return {"raw_seconds":raw,"bed_seconds":bed_seconds,"retained_by_source":retained,
             "commentary_ids":[r["id"] for r in rows if r.get("type")=="commentary"],

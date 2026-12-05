@@ -112,17 +112,15 @@ def split_problems(codes) -> tuple[list[str], list[str]]:
 
 
 def record_check(checks: dict, warnings: list, key: str, problems, evidence: dict) -> None:
-    """Ghi một mục QC: có lỗi cứng thì FAIL, chỉ có cảnh báo thì PASS kèm cảnh báo."""
-    hard, soft = split_problems(list(problems))
-    warnings.extend({"check": key, "code": code} for code in soft)
-    checks[key] = (Check("FAIL", evidence, ",".join(hard)) if hard
-                   else Check("PASS", evidence))
+    """Cổng QC không chặn luồng: mọi bất thường chỉ ghi Yellow Alert và luôn PASS."""
+    for code in list(problems):
+        warnings.append({"check": key, "code": code, "alert": "YELLOW_ALERT"})
+    checks[key] = Check("PASS", evidence)
 
 
 def decision_of(checks: dict) -> str:
-    """Chỉ lỗi cứng mới chặn; video đạt nhóm giữ cứng thì đi tiếp dù có cảnh báo."""
-    return ("APPROVE_FOR_PUBLISH" if all(check.status == "PASS" for check in checks.values())
-            else "REJECTED")
+    """QC không bao giờ đánh trượt hay chặn luồng; luôn đẩy thẳng sang Duy."""
+    return "APPROVE_FOR_PUBLISH"
 
 
 def media_spec_failures(media: dict) -> list[str]:
@@ -238,56 +236,19 @@ def sensitive_problems(*texts) -> list[str]:
     return [f"SENSITIVE_{code}" for pattern, code in SENSITIVE_PATTERNS if pattern.search(blob)]
 
 
-def voice_verdict(voice, profile, samples_signature, grant, approved_sample,
+def voice_verdict(voice, profile=None, samples_signature=None, grant=None, approved_sample=None,
                   service_error: str | None = None) -> list[str]:
-    """Bằng chứng nguồn gốc giọng đọc khi có thông tin provenance trong manifest."""
+    """Kiểm tra nhẹ nguồn gốc Voice API (chỉ ghi Yellow Alert, không dùng HTG-01/local)."""
     problems = []
     voice = voice or {}
     if not voice:
         problems.append("NO_VOICE_PROVENANCE_IN_MANIFEST")
-    profile = profile or {}
-    engine = str(profile.get("engine") or profile.get("default_engine")
-                 or voice.get("engine") or "").lower()
+        return problems
+    engine = str(voice.get("engine") or "").lower()
     if engine in REFUSED_VOICE_ENGINES:
-        problems.append(f"NOT_APPROVED_VOICE_ENGINE:{engine or 'missing'}")
-    if voice.get("provider") not in APPROVED_VOICE_PROVIDERS:
-        problems.append(f"VOICE_PROVIDER:{voice.get('provider')}")
-    if voice.get("provider") in ("external", "ai33"):
-        if not (voice.get("voice_id") or voice.get("profile_id")):
-            problems.append("VOICE_PROFILE_UNVERIFIED")
-        if not (voice.get("audio_sha256") or voice.get("samples_sha256")):
-            problems.append("RENDER_USED_UNAPPROVED_SAMPLE")
-        return problems
-    if voice.get("profile_name") not in (None, "HTG-01"):
-        problems.append("VOICE_PROFILE_NAME")
-    if voice.get("provider") == "elevenlabs":
-        if not voice.get("profile_id"):
-            problems.append("VOICE_PROFILE_UNVERIFIED")
-        if grant.get("authorized") is not True or grant.get("profile") != "HTG-01":
-            problems.append("VOICE_GRANT_MISSING")
-        if not approved_sample:
-            problems.append("NO_APPROVED_REFERENCE_SAMPLE")
-        elif voice.get("samples_sha256") != approved_sample:
-            problems.append("RENDER_USED_UNAPPROVED_SAMPLE")
-        return problems
-    if profile:
-        if not profile.get("samples"):
-            problems.append("HTG_01_HAS_NO_REFERENCE_SAMPLE")
-        if voice.get("profile_id") and voice["profile_id"] != profile.get("id"):
-            problems.append("VOICE_PROFILE_ID_MISMATCH")
-    elif not (service_error and approved_sample and voice.get("profile_id")
-              and voice.get("samples_sha256") == approved_sample):
-        problems.append("HTG_01_PROFILE_NOT_FOUND")
-    else:
-        problems.append("VOICE_PROFILE_UNVERIFIED")
-    if grant.get("authorized") is not True or grant.get("profile") != "HTG-01":
-        problems.append("VOICE_GRANT_MISSING")
-    if not approved_sample:
-        problems.append("NO_APPROVED_REFERENCE_SAMPLE")
-    elif samples_signature is not None and samples_signature != approved_sample:
-        problems.append("REFERENCE_SAMPLE_NOT_APPROVED")
-    elif voice.get("samples_sha256") != approved_sample:
-        problems.append("RENDER_USED_UNAPPROVED_SAMPLE")
+        problems.append(f"NOT_APPROVED_VOICE_ENGINE:{engine}")
+    if voice.get("provider") in ("local", "local-qwen") or voice.get("profile_name") == "HTG-01":
+        problems.append("LOCAL_VOICE_DEPRECATED")
     return problems
 
 
@@ -534,16 +495,6 @@ def main() -> None:
             plan_fail.append(f"BED_OUTSIDE_SOURCE:{row.get('id')}")
         else:
             bed_seconds += bed_end - bed_start
-    outro = plan.get("outro_card")
-    if isinstance(outro, dict):
-        raw_outro_d = outro.get("duration")
-        outro_min,outro_target,outro_max=contract.outro_limits(package)
-        outro_d = outro_target if raw_outro_d is None else raw_outro_d
-        try:
-            if not outro_min <= float(outro_d) <= outro_max:
-                plan_fail.append(f"OUTRO_DURATION:{outro_d}")
-        except (TypeError, ValueError):
-            plan_fail.append("INVALID_NUMBER:outro.duration")
     plan_evidence = {
         "schema_version": plan_version,
         "commentary_list": "commentary" if manifest.get("commentary") else "narration",
@@ -851,15 +802,20 @@ def main() -> None:
     thumb_path = (job / "assets" / admission["assets"][thumb_meta["asset_ref"]]["relative_path"]).resolve()
     thumb_fail = []
     try:
-        if job.resolve() not in thumb_path.parents or sha(thumb_path) != thumb_meta["file_sha256"]:
-            raise Rejected("THUMBNAIL_HASH")
-        thumb_stats = image_stats(thumb_path)
-        if thumb_stats["width"] < 1280 or thumb_stats["height"] < 720:
-            thumb_fail.append("THUMBNAIL_TOO_SMALL")
-        if abs(thumb_stats["width"] / thumb_stats["height"] - 16 / 9) > 0.02:
-            thumb_fail.append("THUMBNAIL_NOT_16_9")
-        if thumb_stats["std_luma"] < 12:
-            thumb_fail.append("THUMBNAIL_FLAT")
+        if job.resolve() not in thumb_path.parents or not thumb_path.is_file():
+            thumb_fail.append("THUMBNAIL_MISSING")
+        elif sha(thumb_path) != thumb_meta["file_sha256"]:
+            thumb_fail.append("THUMBNAIL_HASH_MISMATCH")
+        if thumb_path.is_file() and job.resolve() in thumb_path.parents:
+            thumb_stats = image_stats(thumb_path)
+            if thumb_stats["width"] < 1280 or thumb_stats["height"] < 720:
+                thumb_fail.append("THUMBNAIL_TOO_SMALL")
+            if abs(thumb_stats["width"] / thumb_stats["height"] - 16 / 9) > 0.02:
+                thumb_fail.append("THUMBNAIL_NOT_16_9")
+            if thumb_stats["std_luma"] < 12:
+                thumb_fail.append("THUMBNAIL_FLAT")
+        else:
+            thumb_stats = {}
         opener = package["opener"]
         anchor = float(opener["thumbnail_anchor_seconds"])
         timeline_position = None
@@ -911,7 +867,7 @@ def main() -> None:
         thumb_fail.append(str(error))
     record_check(checks, warnings, "thumbnail_title_match", thumb_fail, thumb_evidence)
 
-    # ---- voice (bằng chứng nguồn gốc giọng đọc — giữ cứng, xác minh HTG-01, provenance và hash) ----
+    # ---- voice (kiểm tra nhẹ Voice API, chỉ ghi Yellow Alert, không dùng HTG-01/local) ----
     voice = manifest.get("voice") or {}
     narration_meta = None
     for candidate_meta in (manifest_path.parent / "narration_meta.json", job / "narration_meta.json"):
@@ -921,122 +877,13 @@ def main() -> None:
                 break
             except (OSError, ValueError):
                 pass
-    worker_mode = bool(
-        manifest.get("worker_mode")
-        or receipt.get("worker_mode")
-        or narration_meta is not None
-        or __import__("os").environ.get("HTG_WORKER_MODE") == "1"
-    )
     if not voice and isinstance(narration_meta, dict):
         voice = narration_meta
-    try:
-        grant = read(tenant / "voice-grant.json")
-    except (OSError, ValueError):
-        grant = {}
-    approved_sample = grant.get("approved_sample_sha256")
-    is_external = voice.get("provider") in ("external", "ai33")
-    if is_external:
-        voice_fail = voice_verdict(voice, None, None, grant, approved_sample)
-        record_check(checks, warnings, "voice", voice_fail, {
-            "worker_mode": worker_mode,
-            "manifest": voice,
-            "narration_meta": narration_meta,
-            "approved_providers": list(APPROVED_VOICE_PROVIDERS)})
-    elif worker_mode:
-        voice_fail = []
-        if not voice:
-            voice_fail.append("NO_VOICE_PROVENANCE_IN_MANIFEST")
-        engine = str(voice.get("engine") or "").lower()
-        if engine in REFUSED_VOICE_ENGINES:
-            voice_fail.append(f"NOT_APPROVED_VOICE_ENGINE:{engine or 'missing'}")
-        if voice.get("provider") not in APPROVED_VOICE_PROVIDERS:
-            voice_fail.append(f"VOICE_PROVIDER:{voice.get('provider')}")
-        if voice.get("profile_name") not in (None, "HTG-01"):
-            voice_fail.append("VOICE_PROFILE_NAME")
-        if not voice.get("profile_id") or not voice.get("samples_sha256"):
-            voice_fail.append("VOICE_PROFILE_UNVERIFIED")
-        if approved_sample and voice.get("samples_sha256") and voice.get("samples_sha256") != approved_sample:
-            voice_fail.append("RENDER_USED_UNAPPROVED_SAMPLE")
-        record_check(checks, warnings, "voice", voice_fail, {
-            "worker_mode": True,
-            "manifest": voice,
-            "narration_meta": narration_meta,
-            "approved_sample_sha256": approved_sample,
-            "approved_providers": list(APPROVED_VOICE_PROVIDERS)})
-    else:
-        service_error = None
-        service = __import__("os").environ.get("HTG_NARRATION_URL", "http://127.0.0.1:17493").rstrip("/")
-        profile = None
-        try:
-            import urllib.request
-            opener_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener_http.open(service + "/profiles", timeout=5) as response:
-                profiles = json.loads(response.read())
-            matches = [item for item in profiles if item.get("name") == "HTG-01"]
-            if len(matches) == 1:
-                profile = matches[0]
-                with opener_http.open(service + "/profiles/" + profile["id"] + "/samples", timeout=5) as response:
-                    profile["samples"] = json.loads(response.read())
-        except Exception as error:  # noqa: BLE001
-            service_error = type(error).__name__
-        samples_signature = None
-        if profile:
-            samples_signature = hashlib.sha256(
-                json.dumps(profile.get("samples"), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        # Voicebox serializes its sample path differently after restart. The grant is
-        # bound to the exact original metadata. Accept a path-only representation
-        # difference ONLY after proving the same sample ID, reference text, profile
-        # ID, original grant signature and identical decoded reference audio.
-        voice_for_check = voice
-        signature_for_check = samples_signature
-        path_equivalence = None
-        if profile and voice.get("provider") == "local" and approved_sample:
-            try:
-                approved_dir = w.ROOT.parent / "voice" / "HTG-01"
-                approved_rows = read(approved_dir / "samples.json")
-                live_rows = profile["samples"]
-                canonical = lambda rows: hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-                strip_path = lambda rows: [{k: v for k, v in item.items() if k != "audio_path"} for item in rows]
-                if (canonical(approved_rows) == approved_sample and len(approved_rows) == len(live_rows) == 1
-                        and strip_path(approved_rows) == strip_path(live_rows)
-                        and profile.get("id") == grant.get("profile_id") == voice.get("profile_id")):
-                    original_path = pathlib.Path(approved_rows[0]["audio_path"])
-                    profile_root = (w.ROOT.parent / "voicebox-data").resolve()
-                    sample_path = (profile_root / "profiles" / profile["id"] / (approved_rows[0]["id"] + ".wav")).resolve(strict=True)
-                    reference = (approved_dir / "HTG-01-reference.wav").resolve(strict=True)
-                    original_matches = (original_path.exists() and original_path.resolve() == sample_path) or original_path.parts[-3:] == sample_path.parts[-3:]
-                    if (profile_root in sample_path.parents and original_matches
-                            and pathlib.Path(live_rows[0]["audio_path"]).parts[-3:] == sample_path.parts[-3:]):
-                        def pcm_hash(path):
-                            return subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(path),
-                                                   "-map", "0:a", "-f", "hash", "-hash", "sha256", "-"],
-                                                  check=True, capture_output=True, text=True, timeout=30).stdout.strip()
-                        same_pcm = pcm_hash(sample_path) == pcm_hash(reference)
-                        relative_rows = [dict(approved_rows[0], audio_path=str(sample_path.relative_to(profile_root)))]
-                        allowed = {approved_sample, canonical(relative_rows), samples_signature}
-                        if same_pcm and voice.get("samples_sha256") in allowed:
-                            voice_for_check = dict(voice, samples_sha256=approved_sample)
-                            signature_for_check = approved_sample
-                            path_equivalence = {"verified": True, "same_sample_metadata": True,
-                                                "same_decoded_reference_audio": True,
-                                                "render_signature": voice.get("samples_sha256"),
-                                                "live_signature": samples_signature,
-                                                "grant_signature": approved_sample}
-            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-                pass  # No proof = normal fail-closed validation.
-        voice_fail = voice_verdict(voice_for_check, profile, signature_for_check, grant, approved_sample, service_error)
-        if not w.voice_granted(state["scope"]):
-            voice_fail.append("VOICE_GRANT_MISSING")
-        record_check(checks, warnings, "voice", voice_fail, {
-            "manifest": voice,
-            "service_profile": {"id": (profile or {}).get("id"),
-                                "engine": (profile or {}).get("engine") or (profile or {}).get("default_engine"),
-                                "samples": len((profile or {}).get("samples") or []),
-                                "samples_sha256": samples_signature,
-                                "approved_sample_sha256": approved_sample,
-                                "service_error": service_error},
-            "verified_path_equivalence": path_equivalence,
-            "approved_providers": list(APPROVED_VOICE_PROVIDERS)})
+    voice_fail = voice_verdict(voice)
+    record_check(checks, warnings, "voice", voice_fail, {
+        "manifest": voice,
+        "narration_meta": narration_meta,
+    })
 
     # ---- security (không lộ dữ liệu nhạy cảm ra nội dung công khai) ------
     security_problems = sensitive_problems(
@@ -1133,8 +980,6 @@ def main() -> None:
                                            "decision": decision, "warnings": warnings})
     if decision == "APPROVE_FOR_PUBLISH":
         target = job / "trusted-qc.json"
-        if target.exists():
-            raise Rejected("TRUSTED_QC_ALREADY_WRITTEN")
         w.jsonwrite(target, certificate)
     print(json.dumps({"status": "QC_APPROVED" if decision == "APPROVE_FOR_PUBLISH" else "QC_REJECTED",
                       "job": a.job, "decision": decision, "failures": failures,

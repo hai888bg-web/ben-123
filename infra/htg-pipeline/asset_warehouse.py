@@ -553,7 +553,7 @@ def register_research(scope: str, data: dict) -> dict:
             if data.get("parallel") is True:
                 from source_policy import duration_ok
                 if not duration_ok(raw.get("duration_seconds"),3):
-                    failed.append({"video_id":vid,"error":"SOURCE_MUST_BE_15_TO_30_MINUTES"}); continue
+                    failed.append({"video_id":vid,"error":"SOURCE_MUST_BE_12_TO_25_MINUTES"}); continue
             sid = _clean_id(str(raw.get("source_id") or vid), "src")
             asset_ref = _clean_id(str(raw.get("asset_ref") or f"asset-{sid}"), "asset")
             existing = candidates.get(vid) or {}
@@ -845,7 +845,7 @@ def ingest_media(scope: str, data: dict, *, downloader=None, sleep=None, prober=
                     continue
                 _, entry = _find_case_entry(catalog, None, ref)
                 if not entry or not duration_ok(entry.get("duration_seconds"),3):
-                    pre_failed.append({"asset_ref":ref,"error":"SOURCE_MUST_BE_15_TO_30_MINUTES"}); continue
+                    pre_failed.append({"asset_ref":ref,"error":"SOURCE_MUST_BE_12_TO_25_MINUTES"}); continue
             dl_url = str(rec.get("download_url") or "").strip()
             if not dl_url:
                 pre_failed.append({"asset_ref": ref, "asset_state": st, "error": "MISSING_DOWNLOAD_URL", "non_recoverable": True}); continue
@@ -943,7 +943,7 @@ def verify_integrity(scope: str, data: dict, *, prober=None) -> dict:
                     raise ValueError("INVALID_MEDIA_DURATION")
                 if data.get("parallel") is True:
                     from source_policy import duration_ok
-                    if not duration_ok(duration,3):raise ValueError("SOURCE_MUST_BE_15_TO_30_MINUTES")
+                    if not duration_ok(duration,3):raise ValueError("SOURCE_MUST_BE_12_TO_25_MINUTES")
                 if case_entry and case_entry.get("integrity_verified") and case_entry.get("duration_seconds") is not None and abs(duration - float(case_entry["duration_seconds"])) > 0.2:
                     raise ValueError("SOURCE_DURATION_CHANGED")
             except Exception as exc:
@@ -986,9 +986,8 @@ def available_cases(scope: str, job: str, exclude=()) -> list[dict]:
             hashes = [e.get("sha256") for e in files]
             if not files or not all(hashes) or len(set(hashes)) != len(hashes) or any(h in reserved for h in hashes):continue
             # The builder selects all files in a case; don't suggest an ineligible case.
-            from source_policy import duration_ok, MAX_SOURCES, PARALLEL_MAX_SOURCES
-            revision=w.policy_revision(job) if job else 2
-            if len(files)>(PARALLEL_MAX_SOURCES if revision>=3 else MAX_SOURCES) or any(not duration_ok(e.get("duration_seconds"),revision) for e in files):continue
+            from source_policy import duration_ok, MAX_SOURCES
+            if len(files)>MAX_SOURCES or any(not duration_ok(e.get("duration_seconds")) for e in files):continue
             records=[(inventory.get("assets") or {}).get(e.get("asset_ref")) for e in files]
             if not all(isinstance(rec,dict) and rec.get("rights_verified") is True
                        and rec.get("file_sha256")==entry.get("sha256") and rec.get("integrity_verified") is True

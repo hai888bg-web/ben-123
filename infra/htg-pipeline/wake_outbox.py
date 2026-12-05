@@ -1,5 +1,5 @@
 """Publish only current, committed SQLite events to the native server queue."""
-import hashlib,math
+import hashlib,json,math,time,urllib.request
 import workflow as w
 STATES={
  "QUEUED",
@@ -40,3 +40,30 @@ def emit(scope,cfg):
   k=hashlib.sha256("|".join([scope,r["id"],str(r["seq"]),r["state"],r["mode"]]).encode()).hexdigest()
   f=out/(k+".json")
   if not f.exists():w.jsonwrite(f,{"version":1,"key":k,"scope":scope,"job_id":r["id"],"mode":r["mode"],"state":r["state"],"seq":r["seq"],"at":r["at"],"attempt":r["attempt"]})
+
+
+def dispatch_webhook(url, payload, scope, job_id=None, timeout=4.5, retry_delays=(1.0, 1.0, 1.0), sleep_fn=time.sleep):
+ """Send webhook with <5s timeout and 3x1s retries; on failure write directly to job_history DB so Huy sees it."""
+ body = json.dumps(payload).encode("utf-8")
+ last_err = None
+ for attempt, delay in enumerate(retry_delays, 1):
+  try:
+   req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+   with urllib.request.urlopen(req, timeout=timeout) as resp:
+    if 200 <= resp.status < 300:
+     return {"delivered": True, "attempts": attempt, "status": resp.status}
+    last_err = f"HTTP_{resp.status}"
+  except Exception as exc:
+   last_err = type(exc).__name__
+  if attempt < len(retry_delays):
+   sleep_fn(delay)
+ # Fallback: persist failure directly in job_history so Huy can scan it.
+ import job_history
+ with w.db() as con:
+  job_history.ensure(con)
+  seq = int((con.execute("SELECT COALESCE(MAX(event_seq), 0) + 1 FROM job_history").fetchone() or [1])[0])
+  con.execute(
+   "INSERT OR IGNORE INTO job_history(event_seq,job_id,scope,previous_state,state,reason,recorded_at) VALUES(?,?,?,?,?,?,?)",
+   (seq, str(job_id or payload.get("job_id") or "webhook"), scope, "WEBHOOK_PENDING", "WEBHOOK_FAILED", f"WEBHOOK_RETRY_EXHAUSTED:{last_err}", w.now()),
+  )
+ return {"delivered": False, "attempts": len(retry_delays), "fallback": "job_history", "error": last_err}

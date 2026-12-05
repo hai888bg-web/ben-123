@@ -110,8 +110,38 @@ def select(scope, job):
     return None
 
 
+BACKFILL_WINDOW_DAYS = 60
+
+
+def backfill_60_days(scope, needed_count, now_ts=None):
+    """Scan up to 60 days back in tenant catalog/assets to backfill missing stock without stopping."""
+    if needed_count <= 0:
+        return []
+    import asset_warehouse as aw
+    tenant = w.ROOT / "tenants" / scope
+    cutoff = (now_ts if now_ts is not None else w.now()) - BACKFILL_WINDOW_DAYS * 86400
+    with aw.tenant_lock(scope):
+        catalog = aw._read_optional_json(tenant / "source-catalog.json", {})
+        inv = aw._read_optional_json(tenant / "approved-assets.json", {}).get("assets", {})
+        usage = aw._read_optional_json(tenant / "case-usage.json", {})
+        cases = catalog.get("cases", {})
+        candidates = []
+        for cid, case in cases.items():
+            if usage.get(cid) is not None:
+                continue
+            for f in case.get("files", []):
+                stamp = _stamp(f, tenant)
+                if stamp < cutoff:
+                    continue
+                rec = inv.get(f.get("asset_ref"), {})
+                if policy.duration_ok(f.get("duration_seconds"), 3) and rec.get("rights_verified") is True:
+                    candidates.append({"case_id": cid, "source_id": f.get("source_id"), "sha256": f.get("sha256"), "stamp": stamp})
+        candidates.sort(key=lambda x: x["stamp"], reverse=True)
+        return candidates[:needed_count]
+
+
 def quota(scope, plan):
-    """Stock target is today's quota x five, including today's already allocated sources."""
+    """Stock target is today's quota x five; auto-backfill up to 60 days when short."""
     if not isinstance(plan,dict) or plan.get("status")!="READY":
         return {"status":"CHANNEL_PLAN_UNAVAILABLE"}
     total=plan.get("total_videos_per_day")
@@ -134,9 +164,12 @@ def quota(scope, plan):
                 break
             except (OSError,ValueError,KeyError):
                 continue
+    missing = max(0, total * 5 - len(ready | assigned))
+    backfill = backfill_60_days(scope, missing) if missing > 0 else []
     return {"status":"READY","date":day,"quota":total,"stock_target":total*5,
             "unused_ready":len(ready),"assigned_today":len(assigned),
-            "download_missing":max(0,total*5-len(ready|assigned))}
+            "download_missing":missing,"backfill_window_days":BACKFILL_WINDOW_DAYS,
+            "backfill_candidates":backfill}
 
 
 def prepare(job):

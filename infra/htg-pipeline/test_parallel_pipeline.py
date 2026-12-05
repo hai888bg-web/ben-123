@@ -18,17 +18,32 @@ def source(n,duration,stamp):
 
 class ParallelTests(unittest.TestCase):
     def test_boundary_and_duration_contract(self):
-        for durations in ([900,900],[1800,1800],[900,900,900,900,900]):
+        for durations in ([720,720],[1500,1500],[900,900,900,900,900]):
             files=[source(i+1,d,"2026-01-01T00:00:00+00:00") for i,d in enumerate(durations)]
             sp.validate_sources(files,revision=3)
             timing=builder.plan_timing(durations,3)
-            self.assertEqual(timing["outro_seconds"],240)
-            self.assertGreaterEqual(timing["total_programme"]-240,1200)
-            self.assertLessEqual(timing["total_programme"]-240,1500)
-        for ds in ([899,900],[900,1801],[900],[900]*6):
+            self.assertNotEqual(timing["outro_seconds"],240)
+            self.assertLessEqual(timing["outro_seconds"],18.0)
+            self.assertGreaterEqual(timing["total_programme"],1200)
+            self.assertLessEqual(timing["total_programme"],1740)
+            for kept,orig in zip(timing["planned_per_source"],durations):
+                self.assertGreaterEqual(kept,0.30*orig-0.01)
+                self.assertLessEqual(kept,0.40*orig+0.01)
+        for ds in ([719,720],[720,1501],[720],[720]*6):
             with self.assertRaises(ValueError):sp.validate_sources([source(i+1,d,"") for i,d in enumerate(ds)],revision=3)
         self.assertEqual(contract.programme_limits({"config_revision":2}),(1200,1500))
-        self.assertEqual(contract.programme_limits({"config_revision":3}),(1440,1740))
+        self.assertEqual(contract.programme_limits({"config_revision":3}),(1200,1740))
+
+    def test_logo_blur_and_english_script(self):
+        import logo_blur
+        regions=logo_blur.default_corner_regions(1920,1080)
+        self.assertEqual(len(regions),4)
+        vf=logo_blur.build_logo_blur_filter(regions,1920,1080)
+        self.assertIn("boxblur=",vf)
+        self.assertIn("overlay=",vf)
+        self.assertTrue(contract.is_english_script("Suspects fled the scene on foot.","en"))
+        self.assertFalse(contract.is_english_script("Nghi phạm bỏ chạy khỏi hiện trường.","en"))
+        self.assertFalse(contract.is_english_script("Suspects fled the scene.","vi"))
     def test_fifo_selection_but_new_first_timeline(self):
         old=source(1,900,"2026-01-01T01:00:00+07:00")
         new=source(2,900,"2026-01-02T01:00:00+07:00")

@@ -17,15 +17,15 @@ PLAN_RULES={
  "boundaries":"Prefer gaps listed in cut_points. If none is near, a bounded timestamp cut is allowed with a warning; do not stop the job for this.",
  "length":"One kept stretch may not run longer than 180 seconds, so no unlicensed run goes past three minutes.",
  "ratio":"Revisions 2–3 keep 20–40% of EACH original source; total duration follows programme_budget, footage share 50–85%. Under target means continue planning or obtain verified sources via Trang; never loop or pad. Historic revision 1 only retains its prior policy.",
- "outro":"Revision 3: exactly 240 seconds after 20–25 minutes of main programme. Older revisions: 12–18 seconds.",
+ "outro":"Optional closing card (12–18 seconds). No fixed 4-minute (240s) outro; standard output is 20–25 minutes, max 29 minutes if script is unfinished.",
  "commentary":"Write factual commentary for each source. Use multiple segments when necessary: commentary can be a list of {text, bed_start} objects; each bed is at most 240 seconds. Cover the verified context and avoid filler or invented facts. Aim for the actual package budget; advisory warnings are not the target.",
  "bed":"Choose bed_start within that source with room for the measured narration. If close to the end, the renderer can move the whole bed earlier to fit real audio; it never cuts speech or loops footage.",
  "evidence":"evidence_refs use transcript:<source_id>@<line_index> or ocr:<source_id>@<frame_index> (recommended >=2 per source; fewer emits a non-blocking warning).",
  "overlays":"No badges, pills or overlay cards; the footage stays clean.",
  "reference":"reference/bodycam-format.md holds the pacing measured on the reference films; reference/plan-v3-spec.md holds the contract.",
 }
-TARGET_MIN_RATIO=0.10
-TARGET_MAX_RATIO=0.35
+TARGET_MIN_RATIO=0.30
+TARGET_MAX_RATIO=0.40
 RATIO_TOLERANCE=0.05
 OUTRO_DEFAULT_SECONDS=15.0
 OUTRO_MIN_SECONDS=12.0
@@ -233,17 +233,13 @@ def write_plan_warnings(job,plan,warnings):
  w.jsonwrite(path,{"at":time.time(),"warnings":merged,"tolerated":tolerated})
 
 def film_policy(total,raw,package=None):
- """Duration and footage-share deviations are warnings; keep the tolerance as a severity marker."""
+ """Duration deviations are warnings; keep the tolerance as a severity marker."""
  c=plan_contract();out=[]
  if total<=0 or raw<=0:raise ValueError("INVALID_PROGRAMME_DURATION")
  minimum,maximum=c.programme_limits(package or {})
  state=c.classify(total,minimum,maximum,c.DURATION_TOLERANCE)
  if state!="ok":
   out.append(f"FINAL_DURATION_WARN: {total:.1f}s, target {minimum}-{maximum}, "+("within" if state=="warn" else "outside")+f" ±{c.DURATION_TOLERANCE:.0%} tolerance")
- share=raw/total
- state=c.classify_points(share,.50,.85,c.RATIO_TOLERANCE)
- if state!="ok":
-  out.append(f"FOOTAGE_SHARE_WARN: {share:.2f}, target 0.50-0.85, "+("within" if state=="warn" else "outside")+f" ±{c.RATIO_TOLERANCE:.0%} points")
  return out
 
 def source_kept_policy(sid,kept_seconds,duration,package=None):
@@ -348,8 +344,8 @@ def build_plan(job,request):
   except ValueError as error:
    if plan_contract().strict_edit_policy(package) and str(error).startswith(("KEPT_TOO_LITTLE","NO_SOURCE_FOOTAGE")):
     raise PlanDeficit({"reason":"PLAN_NEEDS_MORE_CONTENT","source_id":sid,
-       "missing_raw_seconds":round(max(0,.20*duration-kept_seconds),3),
-       "minimum_retention":.20,"package_sha256":package_hash})
+       "missing_raw_seconds":round(max(0,.30*duration-kept_seconds),3),
+       "minimum_retention":.30,"package_sha256":package_hash})
    raise
   for index,(start,end) in enumerate(merged):
    timeline.append({"id":f"src-{sid}-{index+1}","type":"source","source_id":sid,
@@ -367,8 +363,10 @@ def build_plan(job,request):
   for index,item in enumerate(items,1):
    text=str(item.get("text") or "").strip()
    if not text:raise ValueError("COMMENTARY_MISSING:"+sid)
+   if not plan_contract().is_english_script(text, item.get("language")):
+    raise ValueError("COMMENTARY_MUST_BE_ENGLISH:"+sid)
    if len(text)>1800:warnings.append(f"COMMENTARY_LONG_WARN:{sid}:chars={len(text)}")
-   # Voicebox HTG-01 speaks ~2.6–2.9 words/sec in practice; plan at 2.75 wps
+   # External Voice API speaks ~2.6–2.9 words/sec in practice; plan at 2.75 wps
    # so TTS audio does not overrun the 1500s post-render ceiling.
    spoken=max(8.0,len(text.split())/2.75+0.7)
    length=min(240.0,spoken+0.6)
@@ -377,7 +375,7 @@ def build_plan(job,request):
    if length<spoken+0.35:
     warnings.append(f"BED_TOO_SHORT_WARN: {sid} bed {length:.1f}s ngắn hơn lời dẫn {spoken:.1f}s nhưng vẫn nhận")
    timeline.append({"id":f"ctx-{sid}-{index}","type":"commentary","source_id":sid,
-                    "text":text,"voice_profile":"HTG-01","language":"en",
+                    "text":text,"voice_provider":"voice_api","language":"en",
                     "bed":{"source_id":sid,"start":round(bed_start,3),"end":round(bed_start+length,3)},
                     "evidence_refs":refs})
    bed_total+=length;cursor=min(duration,bed_start+length)
@@ -393,14 +391,14 @@ def build_plan(job,request):
  total=raw+bed_total+outro_d
  if plan_contract().strict_edit_policy(package):
   minimum,maximum=plan_contract().programme_limits(package)
-  if total < minimum-0.15 or raw < .50*total-0.001:
+  if total < minimum-0.15:
    raise PlanDeficit({"reason":"PLAN_NEEDS_MORE_CONTENT","planned_seconds":round(total,3),
       "kept_seconds":round(raw,3),"minimum_programme_seconds":minimum,
       "missing_programme_seconds":round(max(0,minimum-total),3),
-      "missing_raw_seconds":round(max(0,minimum*.50-raw,.50*total-raw),3),
+      "missing_raw_seconds":0.0,
       "package_sha256":package_hash})
-  if total>maximum+0.15 or raw/total>.85+1e-6:
-   raise ValueError("PLAN_OVER_BUDGET_REVISE_WITHIN_20_40")
+  if total>maximum+0.15:
+   raise ValueError("PLAN_OVER_BUDGET_REVISE_WITHIN_30_40")
  warnings.extend(film_policy(total,raw,package))
  add_warnings(plan,warnings)
  sources={row["source_id"]:{"duration_seconds":float(row["duration_seconds"]),"actual_duration":float(row["duration_seconds"])} for row in package["sources"]}
@@ -464,14 +462,14 @@ def emit():
    **common,
    "runtime":scoped_health,
    "narration_provider":w.narration_provider(scope),
-   "narration_status":"CONFIGURED_LIVE_CHECK_AT_RENDER" if w.narration_provider(scope)=="elevenlabs" and scoped_health["approved_narration_profile"] else ("LOCAL_READY" if scoped_health["approved_narration_profile"] else "NOT_READY"),
+   "narration_status":"VOICE_API_READY" if w.narration_provider(scope) in ("elevenlabs","voice_api") and scoped_health["approved_narration_profile"] else "VOICE_API_YELLOW_ALERT",
    "jobs":w.summary(scope),
    "archived_jobs":w.archived_jobs(scope),
    "job_history":__import__("job_history").history(scope),
    "source_catalog":catalog,
    "production_source_policy":{"revision":3,"min_distinct_original_videos":2,"max_distinct_original_videos":5,
-      "min_original_duration_seconds":900,"max_original_duration_seconds":1800,"main_min_seconds":1200,"main_max_seconds":1500,"outro_seconds":240,"output_min_seconds":1440,"output_max_seconds":1740,
-      "instruction":"Revision 3: verified 2–5 distinct originals, 15–30 minutes, 20–25 minutes main + 4-minute outro. FIFO selection; newly downloaded sources play before carryover. Legacy packages retain their revision."},
+      "min_original_duration_seconds":720,"max_original_duration_seconds":1500,"main_min_seconds":1200,"main_max_seconds":1500,"output_min_seconds":1200,"output_max_seconds":1740,
+      "instruction":"Current source policy: 2-5 verified distinct originals, 30-40% core duration retained per source, standard output 20-25 minutes (1200-1500s), max extension 29 minutes (1740s) if script is unfinished, no fixed 240s outro."},
    "parallel_stock":__import__("parallel_pipeline").quota(scope,plan),
    **({"warehouse_summary":warehouse_summary} if warehouse_summary is not None else {}),
    "software_enabled":publisher.software_access_enabled(scope),
@@ -488,26 +486,20 @@ def rejection_hint(reason):
  # Nhóm giọng đọc: lỗi nguồn gốc/voice phải trả hướng dẫn về GIỌNG ĐỌC (profile, engine, sidecar),
  # tuyệt đối không trả hướng dẫn sửa MỐC CẮT của video.
  if reason.startswith("NARRATION_PROVENANCE_MISSING"):
-  return ("Recreate the narration via the external voice API, not the cut. Each commentary wav needs its provenance sidecar <wav>.json "
-          "(profile_name \"HTG-01\", profile_id, an approved engine, one samples_sha256). "
-          "Delete that job's narration-cache first if cached without sidecar, then re-render via the external voice API.")
+  return ("Recreate the narration via the external Voice API, not the cut. Local voice profiles are disabled; "
+          "emit a Yellow Alert on Voice API failures without holding the job.")
  if reason.startswith("NARRATION_PROVENANCE_INVALID"):
-  return ("Fix the voice provenance, not the cut: in that wav sidecar ensure valid external voice metadata and "
-          "profile_name \"HTG-01\". Clear that job's narration-cache and render the commentary again.")
+  return ("Fix the external Voice API metadata, not the cut. Emit Yellow Alert if Voice API fails.")
  if reason.startswith("NARRATION_ENGINE_NOT_APPROVED"):
-  return ("Render the commentary with the approved engine: say, macos-say, espeak and system are refused. "
-          "Clear that job's narration-cache, then re-render through the external voice API so the sidecar records the real engine.")
+  return ("Render the commentary with the external Voice API: local engines (say, macos-say, espeak, system, local) are refused.")
  if reason.startswith("NARRATION_VOICE_CHANGED"):
-  return ("One film, one voice: every commentary clip must share provider, profile_id, samples_sha256 and engine. "
-          "Clear that job's narration-cache and render the whole narration again through the one approved profile.")
+  return ("One film, one voice: every commentary clip must share external Voice API metadata.")
  if reason.startswith("NARRATION_PROFILE_MISSING"):
-  return ("Pick and approve the HTG-01 voice profile first: a commentary sidecar carries no profile_id. "
-          "Clear that job's narration-cache and re-render the narration, the cut stays as it is.")
+  return ("Configure the external Voice API first; do not use local voice profiles.")
  if reason.startswith("NARRATION_REQUIRED"):
-  return ("The plan carries no narrated commentary: write the commentary and render it through the approved HTG-01 profile before resubmitting.")
+  return ("The plan carries no narrated commentary: write the commentary and render it through the external Voice API.")
  if reason.startswith(("NARRATION_","PROVENANCE_","VOICE_","NO_VOICE_")):
-  return ("Fix the narration voice, not the cut: approve the HTG-01 profile, render the narration again and keep the "
-          "wav provenance sidecars. The kept boundaries stay untouched.")
+  return ("External Voice API issue: emit Yellow Alert and continue without local fallback.")
  if reason.startswith(("NO_SAFE_CUT_BEFORE","NO_SAFE_CUT_AFTER","NO_SAFE_CUT_NEAR","UNVERIFIED_CUT_BOUNDARY")):
   return ("Cut anywhere between two spoken words: the receipt lists every legal point in cut_points. "
           "Send keep_seconds values close to one of them and the builder lands exactly on it.")
@@ -520,9 +512,11 @@ def rejection_hint(reason):
  if reason.startswith("UNLICENSED_RUN"):
   return "Split that stretch into beats of at most 180 seconds at internal word gaps. No source stretch may play longer than three minutes."
  if reason.startswith(("KEPT_TOO_LITTLE","UNDER_RETENTION")):
-  return "New jobs must keep 20–40% of each original source. Select more verified story/action beats; if unavailable, request more suitable sources from Trang."
+  return "New jobs must keep 30–40% of each original source. Select more verified story/action beats; if unavailable, request more suitable sources from Trang."
  if reason.startswith("KEPT_TOO_MUCH"):
   return "Do not exceed 40% of an original source. Drop weak beats; do not loop or repeat footage."
+ if reason.startswith("COMMENTARY_MUST_BE_ENGLISH"):
+  return "Commentary text sent to Voice API must be strictly in English (language='en', no Vietnamese or non-English script)."
  if reason.startswith("COMMENTARY_MISSING"):
   return "Write one commentary for that source that tells the audience what the kept beats left out and why it matters."
  if reason.startswith("BED_TOO_SHORT") or reason.startswith("BED_TOO_LONG"):
@@ -543,8 +537,8 @@ def rejection_hint(reason):
   return "Send keep_seconds as [[start_seconds,end_seconds],...] with numbers."
  if reason.startswith("KEEP_SECONDS_RANGE"):
   return "Each kept range must stay inside the source duration and start before it ends."
- if reason=="PLAN_OVER_BUDGET_REVISE_WITHIN_20_40":
-  return "Match programme_budget including commentary and the bound outro; revision 2 <=1500s, revision 3 <=1740s. Footage share 50–85%."
+ if reason in ("PLAN_OVER_BUDGET_REVISE_WITHIN_20_40","PLAN_OVER_BUDGET_REVISE_WITHIN_30_40"):
+  return "Match programme_budget (standard 1200–1500s, max 1740s) and retain 30–40% per source."
  if reason.startswith("PLAN_REQUEST_"):
   return "Read htg_job_status for the current package_sha256 and the exact source ids before submitting."
  return "Read the analysis receipt for this job again and resubmit only boundaries it lists."
@@ -814,7 +808,7 @@ def handle(req):
     import asset_warehouse
     return {"status":"PACKAGE_REJECTED",**error.detail,"job_id":job,"owner":"Trang",
             "warehouse_candidates":asset_warehouse.available_cases(scope,job,[]),
-            "hint":"Trang must select distinct original videos according to the job revision (revision 3: 2–5, 900–1800s). Select new verified eligible files and resubmit the same job. Do not split one original into multiple sources."}
+            "hint":"Trang must select distinct original videos under the current policy (2–5, 900–1800s). Select new verified eligible files and resubmit the same job. Do not split one original into multiple sources."}
    except package_builder.SourceDeficit as error:
     import asset_warehouse
     excluded=[data.get("case_id"),*(data.get("additional_case_ids") or [])]
@@ -851,7 +845,7 @@ def handle(req):
   try:
    pkg=w.read(p/"production_package.json");package_builder.source_policy.validate_sources(pkg.get("sources"),revision=pkg.get("config_revision",2))
   except package_builder.source_policy.SourcePolicyError as error:
-   return {"status":"PLAN_REJECTED",**error.detail,"owner":"Trang","hint":"Invalid input package; Return the same job to Trang; use its bound source policy, not a legacy count."}
+   return {"status":"PLAN_REJECTED",**error.detail,"owner":"Trang","hint":"Invalid input package; Return the same job to Trang; use the current 2–5 original, 720–1500s source policy."}
   except (OSError,ValueError,AttributeError):return {"status":"PLAN_REJECTED","reason":"PACKAGE_UNVERIFIED"}
   data=coerce_payload(req.get("payload"))
   if not isinstance(data,dict) or (p/"edit_plan.json").exists():return {"status":"INVALID_OR_ALREADY_SUBMITTED"}
@@ -874,7 +868,7 @@ def handle(req):
               "warehouse_candidates":asset_warehouse.available_cases(scope,job,pkg.get("case_ids") or [pkg.get("case_id")])}
       return w.return_for_source_topup(job,detail)
     w.jsonwrite(p/"plan-shortage.json",error.detail)
-    return {"status":"CONTINUE_PLAN",**error.detail,"hint":"Select additional verified non-overlapping beats within 20–40% per source and write factual commentary. If still short on the next submission, the same job automatically returns to Trang for warehouse top-up. No filler, loops, or synthetic completion."}
+    return {"status":"CONTINUE_PLAN",**error.detail,"hint":"Select additional verified non-overlapping beats within 30–40% per source and write factual English commentary. If still short on the next submission, the same job automatically returns to Trang for warehouse top-up. No filler, loops, or synthetic completion."}
    except ValueError as error:return {"status":"PLAN_REJECTED","reason":str(error),"hint":rejection_hint(str(error))}
   elif plan_contract().strict_edit_policy(w.read(p/"production_package.json")):
    return {"status":"PLAN_REJECTED","reason":"USE_VERIFIED_PLAN_BUILDER"}

@@ -161,9 +161,7 @@ def native_stack_status(root):
     out["api_ready"] = ready
     if web_url:
         out["web"] = _http_probe(web_url, expect_json=False)
-    narration_url = os.environ.get("HTG_NARRATION_URL", "http://127.0.0.1:17493").rstrip("/")
     crawler_url = os.environ.get("HTG_CRAWLER_URL", "http://127.0.0.1:8770/healthz").strip()
-    out["voicebox"] = _http_probe(f"{narration_url}/profiles", expect_json=False)
     out["crawler"] = _http_probe(crawler_url, expect_json=False)
 
     rw_path = pathlib.Path(os.environ.get("HTG_RAKAZO_WORKER_HEALTH", "/tmp/rakazo-worker-health.json"))
@@ -202,8 +200,6 @@ def native_stack_status(root):
         out["warnings"].append(f"HTTP:api_ready:{ready.get('code', 'ERROR')}")
     if out["web"].get("code") != 200:
         out["warnings"].append(f"HTTP:web:{out['web'].get('code', 'ERROR')}")
-    if out["voicebox"].get("code") != 200:
-        out["warnings"].append(f"HTTP:voicebox:{out['voicebox'].get('code', 'ERROR')}")
     if out["crawler"].get("code") != 200:
         out["warnings"].append(f"HTTP:crawler:{out['crawler'].get('code', 'ERROR')}")
     return out
@@ -358,10 +354,9 @@ def main():
     web_c = nat.get("web", {}).get("code", "ERR")
     pg_p = nat.get("postgres_port", "ERR")
     rw_s = nat.get("rakazo_worker", {}).get("status", "ERR")
-    vb_c = nat.get("voicebox", {}).get("code", "ERR")
     cr_c = nat.get("crawler", {}).get("code", "ERR")
     lines = ["HT-GROUP | "+state["timestamp"]+" | cycle "+str(state["duration_seconds"])+"s",
-             f"API {api_h}/{api_r} | WEB {web_c} | PG {pg_p} | RAKAZO_WORKER {rw_s} | VOICEBOX {vb_c} | CRAWLER {cr_c}",
+             f"API {api_h}/{api_r} | WEB {web_c} | PG {pg_p} | RAKAZO_WORKER {rw_s} | CRAWLER {cr_c}",
              "WORKER "+str(state["worker"]),
              "JOBS:"]
     for j in state["pipeline"].get("jobs",[]):

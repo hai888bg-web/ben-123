@@ -7,12 +7,85 @@ import json
 import re
 import subprocess
 import sys
+import time
+from email.utils import parsedate_to_datetime
+from urllib.error import HTTPError, URLError
+import ssl
 from urllib.parse import urlparse, parse_qs
 from pathlib import Path
 
 VID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 HANDLE = re.compile(r"^@[A-Za-z0-9_.-]{1,100}$")
 CHANNEL = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
+
+class TransientRead(Exception):
+    def __init__(self, code, retry_after=None):
+        self.code, self.retry_after = code, retry_after
+        super().__init__(code)
+
+
+def retry_after_seconds(value):
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value)) if re.fullmatch(r"\d+(?:\.\d+)?", value.strip()) else max(0.0, parsedate_to_datetime(value).timestamp()-time.time())
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def read_with_retry(operation, *, budget=45.0, attempts=3, clock=time.monotonic, sleep=time.sleep):
+    """Bound total time below the parent request timeout; never retry access denial."""
+    deadline = clock() + budget
+    for attempt in range(1, attempts+1):
+        remaining = deadline-clock()
+        if remaining <= 0:
+            raise TransientRead("NETWORK_RETRY_EXHAUSTED")
+        try:
+            return operation(remaining)
+        except TransientRead as error:
+            delay = max(2.0 * 2**(attempt-1), error.retry_after or 0.0)
+            if error.code == "RATE_LIMITED":
+                delay = max(5.0, delay)
+            if attempt == attempts or clock()+delay >= deadline:
+                print(f"TRANG_RESEARCH {error.code} attempts={attempt} retry_exhausted", file=sys.stderr, flush=True)
+                raise
+            print(f"TRANG_RESEARCH {error.code} attempt={attempt} backoff_seconds={delay:.1f}",file=sys.stderr,flush=True)
+            sleep(delay)
+
+
+def classify_http(error):
+    if isinstance(error, HTTPError):
+        if error.code == 429 or error.code == 408 or 500 <= error.code <= 599:
+            return TransientRead("RATE_LIMITED" if error.code == 429 else "NETWORK_HTTP_"+str(error.code),retry_after_seconds(error.headers.get("Retry-After")))
+        return None
+    if isinstance(error, URLError):
+        if isinstance(error.reason, ssl.SSLError):
+            return None
+        return TransientRead("NETWORK_CONNECTION")
+    if isinstance(error,(TimeoutError,ConnectionError,subprocess.TimeoutExpired)):
+        return TransientRead("NETWORK_TIMEOUT" if isinstance(error,(TimeoutError,subprocess.TimeoutExpired)) else "NETWORK_CONNECTION")
+    return None
+
+
+def yt_read(cmd, target):
+    def attempt(remaining):
+        try:
+            result=subprocess.run(cmd+["--",target],capture_output=True,text=True,timeout=min(28.0, remaining))
+        except subprocess.TimeoutExpired as error:
+            raise TransientRead("NETWORK_TIMEOUT") from error
+        if result.returncode:
+            err=result.stderr.lower()
+            if any(t in err for t in ("sign in","login","captcha","private video","403","not available")):
+                return result
+            if any(t in err for t in ("429","rate limit","too many requests")):
+                # Keep the normal client identity; do not rotate it to evade limits.
+                retry=re.search(r"retry[- ]after\s*[:=]\s*(\d+)",err)
+                raise TransientRead("RATE_LIMITED",float(retry.group(1)) if retry else None)
+            if not result.stdout.strip() and any(t in err for t in ("timed out","timeout","connection reset","connection refused","temporary failure","network is unreachable","remote end closed","unable to connect","name or service not known","connection aborted","http error 5")):
+                raise TransientRead("NETWORK_CONNECTION")
+        return result
+    return read_with_retry(attempt)
+
 
 def canonical_channel(value):
     if HANDLE.fullmatch(value):
@@ -134,10 +207,18 @@ def commons_research(mode, target, limit):
         params.update(titles=target,redirects=1)
     request = Request("https://commons.wikimedia.org/w/api.php?"+urlencode(params),
                       headers={"User-Agent":"Rakazo public media research/1.0","Accept":"application/json"})
-    with urlopen(request, timeout=20) as response:
-        if urlsplit(response.geturl()).hostname != "commons.wikimedia.org":
-            raise ValueError("INVALID_PUBLIC_VIDEO")
-        raw = response.read(2_000_001)
+    def fetch(remaining):
+        try:
+            with urlopen(request, timeout=min(20.0,remaining)) as response:
+                if urlsplit(response.geturl()).hostname != "commons.wikimedia.org":
+                    raise ValueError("INVALID_PUBLIC_VIDEO")
+                return response.read(2_000_001)
+        except (HTTPError,URLError,TimeoutError,ConnectionError) as error:
+            transient=classify_http(error)
+            if transient is not None:
+                raise transient from error
+            raise
+    raw = read_with_retry(fetch)
     if len(raw)>2_000_000:
         raise ValueError("INVALID_QUERY")
     answer=json.loads(raw)
@@ -213,7 +294,7 @@ def main():
             # real upload date and exact view count; flat entries have neither. Members-only or
             # broken items are skipped instead of failing the whole page.
             cmd+=["--ignore-errors","--playlist-end",str(min(a.limit,15))]
-        result=subprocess.run(cmd+["--",target],capture_output=True,text=True,timeout=45)
+        result=yt_read(cmd,target)
         if result.returncode:
             err=result.stderr.lower()
             code="ACCESS_RESTRICTED" if any(t in err for t in ("sign in","login","captcha","not available","private video","403","429","rate limit","too many requests")) else "SOURCE_READ_FAILED"
@@ -230,9 +311,17 @@ def main():
         items=list(unique.values())[:a.limit] if a.mode!="detail" else list(unique.values())
         print(json.dumps({"status":"OK" if items else "NO_PUBLIC_DATA","mode":a.mode,"observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"items":items},ensure_ascii=False))
         return 0 if items else 2
+    except TransientRead as error:
+        print(json.dumps({"status":"SOURCE_READ_FAILED","error_code":error.code,"items":[]}))
+        return 2
+    except HTTPError as error:
+        code="ACCESS_RESTRICTED" if error.code in (401,403,404,410) else "SOURCE_READ_FAILED"
+        print(json.dumps({"status":code,"error_code":"HTTP_"+str(error.code),"items":[]}))
+        return 2
     except (ValueError,subprocess.TimeoutExpired,OSError) as e:
         code=str(e) if isinstance(e,ValueError) and str(e).startswith("INVALID_") else "SOURCE_READ_FAILED"
-        print(json.dumps({"status":code,"items":[]}))
+        error_code="DOWNLOADER_NOT_INSTALLED" if isinstance(e,FileNotFoundError) else "TRANSPORT_OR_INVALID_RESPONSE"
+        print(json.dumps({"status":code,"error_code":error_code,"items":[]}))
         return 2
 if __name__=="__main__":
     sys.exit(main())

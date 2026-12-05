@@ -151,7 +151,7 @@ import { isMcpOAuthServerId, mcpOAuthPartition } from "./windows/window-open.js"
 
 process.setSourceMapsEnabled(true);
 installDesktopEarlyErrorReporting();
-const BOT_USER_DATA_DIR = path.join(os.homedir(), "BOT", "HT-Group-Data");
+const BOT_USER_DATA_DIR = "/Users/minim424gbram/BOT/HT-Group-Data";
 /** Test hook: where the app-managed stack answers. Mode `new` still requires loopback. */
 const LOCAL_WEB_URL = process.env.RAKAZO_LOCAL_WEB_URL?.trim() || DEFAULT_LOCAL_WEB_URL;
 const DESKTOP_STACK_PROBE_PATH = "/.well-known/rakazo-desktop-stack";

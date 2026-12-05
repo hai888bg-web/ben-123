@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "rootDir": "../..",
+    "paths": {
+      "@internal/api/*": ["../../apps/api/src/*"],
+      "@internal/worker/*": ["../../apps/worker/src/*"],
+      "@internal/adapters/*": ["../../packages/adapters/src/*"],
+      "@internal/core/*": ["../../packages/core/src/*"],
+      "@rakazo/contracts": ["../../packages/contracts/src/index.ts"],
+      "@rakazo/db": ["../../packages/db/src/index.ts"],
+      "@rakazo/adapter-kit": ["../../packages/adapter-kit/src/index.ts"],
+      "@rakazo/core": ["../../packages/core/src/index.ts"]
+    }
+  },
+  "include": ["ts/**/*.ts", "vitest.config.ts"]
+}

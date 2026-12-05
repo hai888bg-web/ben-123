@@ -22,10 +22,11 @@ import workflow as w
 
 REQUEST = "htg.package-request.v1"
 
-MIN_RETENTION_RATIO = 0.20
+MIN_RETENTION_RATIO = 0.30
 MAX_RETENTION_RATIO = 0.40
 OUTRO_SECONDS = 15.0
 TARGET_PROGRAMME = 1350.0
+MAX_EXTENSION_PROGRAMME = 1740.0
 TARGET_RAW_SHARE = 0.70
 
 _LOG = logging.getLogger("htg.package_builder")
@@ -92,29 +93,35 @@ class SourceExcess(ValueError):
         super().__init__(detail["reason"])
 
 def plan_parallel_timing(durations: list[float]) -> dict:
-    """Find a feasible main programme plus a 240s outro, retaining the existing source policy."""
+    """Plan 30-40% per source, standard 20-25 min (1200-1500s) output, max 29 min (1740s), no 240s outro."""
     if not 2 <= len(durations) <= 5 or not all(source_policy.duration_ok(d, 3) for d in durations):
         raise ValueError("SOURCE_POLICY_REV3")
     total = sum(durations)
     lo, hi = total * MIN_RETENTION_RATIO, total * MAX_RETENTION_RATIO
-    # Preserve at least 50% original footage including outro, and commentary per source.
-    # Intersection of all constraints gives a feasible programme interval.
-    lower = max(1440.0, lo / .85, lo + 240 + len(durations)*20, 2*(240 + len(durations)*20))
-    upper = min(1740.0, 2*hi)
+    min_comm = len(durations) * 20.0
+    lower = max(1200.0, lo + OUTRO_SECONDS + min_comm)
+    upper = MAX_EXTENSION_PROGRAMME
     if lower > upper + 1e-8:
         raise ValueError("NO_FEASIBLE_20_25_MINUTE_PROGRAMME")
-    for programme in (min(upper, max(lower, 1590.0)), lower, upper):
-        low = max(lo, programme * .50)
-        high = min(hi, programme * .85, programme - 240 - len(durations)*20)
-        if low > high:
+    for programme in (min(upper, max(lower, TARGET_PROGRAMME)), lower, min(1500.0, upper), upper):
+        low = lo
+        high = min(hi, programme - OUTRO_SECONDS - min_comm)
+        if low > high + 1e-8:
             continue
-        raw = min(high, max(low, programme*.63))
-        kept = [round(raw*d/total, 3) for d in durations]
+        raw = min(high, max(low, (programme - OUTRO_SECONDS) * TARGET_RAW_SHARE))
+        kept = [round(raw * d / total, 3) for d in durations]
         raw = round(sum(kept), 3)
-        commentary = round(programme-240-raw, 3)
-        return {"planned_per_source":kept,"planned_total":raw,"commentary_est":commentary,
-                "outro_seconds":240.0,"extra":round(commentary+240,3),"total_programme":programme,
-                "raw_share":round(raw/programme,4),"warnings":[]}
+        commentary = round(programme - OUTRO_SECONDS - raw, 3)
+        return {
+            "planned_per_source": kept,
+            "planned_total": raw,
+            "commentary_est": commentary,
+            "outro_seconds": OUTRO_SECONDS,
+            "extra": round(commentary + OUTRO_SECONDS, 3),
+            "total_programme": round(programme, 3),
+            "raw_share": round(raw / programme, 4) if programme > 0 else 0.0,
+            "warnings": [],
+        }
     raise ValueError("NO_FEASIBLE_20_25_MINUTE_PROGRAMME")
 
 
@@ -134,8 +141,8 @@ def plan_timing(durations: list[float], revision=2) -> dict:
         raise SourceDeficit({"reason":"NEED_MORE_SOURCES","available_raw_seconds":max_raw,
             "required_raw_seconds":600,"missing_raw_seconds":shortage,
             "minimum_additional_original_seconds":math.ceil(shortage/MAX_RETENTION_RATIO)})
-    if min_raw > 1275 or min_raw + len(durations)*20 + OUTRO_SECONDS > 1500:
-        max_raw_budget = min(1275.0, 1500.0 - OUTRO_SECONDS - len(durations) * 20.0)
+    if min_raw + len(durations) * 20 + OUTRO_SECONDS > MAX_EXTENSION_PROGRAMME:
+        max_raw_budget = MAX_EXTENSION_PROGRAMME - OUTRO_SECONDS - len(durations) * 20.0
         max_total = math.floor((max_raw_budget / MIN_RETENTION_RATIO) * 1000.0) / 1000.0
         raise SourceExcess({
             "reason": "TOO_MANY_SOURCE_SECONDS_SELECT_FEWER",
@@ -171,25 +178,17 @@ def plan_timing(durations: list[float], revision=2) -> dict:
             "minimum_additional_original_seconds":math.ceil(shortage/MAX_RETENTION_RATIO)})
     min_comm = len(durations) * 20.0
     commentary_est = max(min_comm, TARGET_PROGRAMME - OUTRO_SECONDS - planned_total)
-
-    # Keep raw_share inside [0.50, 0.85] when source durations permit.
-    total_candidate = planned_total + commentary_est + OUTRO_SECONDS
-    if total_candidate > 0 and planned_total / total_candidate < 0.50:
-        commentary_est = max(min_comm, min(commentary_est, planned_total - OUTRO_SECONDS))
-    elif total_candidate > 0 and planned_total / total_candidate > 0.85:
-        need_comm = planned_total / 0.85 - planned_total - OUTRO_SECONDS
-        commentary_est = max(commentary_est, min(max(min_comm, 1500.0 - OUTRO_SECONDS - planned_total), need_comm))
+    if planned_total + commentary_est + OUTRO_SECONDS > MAX_EXTENSION_PROGRAMME:
+        commentary_est = max(min_comm, MAX_EXTENSION_PROGRAMME - OUTRO_SECONDS - planned_total)
 
     commentary_est = round(commentary_est, 3)
     extra = round(commentary_est + OUTRO_SECONDS, 3)
     total_programme = round(planned_total + extra, 3)
 
     warnings: list[str] = []
-    if not 1200.0 <= total_programme <= 1500.0:
+    if not 1200.0 <= total_programme <= MAX_EXTENSION_PROGRAMME:
         raise ValueError("PROGRAMME_BUDGET_OUT_OF_BAND_SELECT_DIFFERENT_SOURCES")
     raw_share = round(planned_total / total_programme, 4) if total_programme > 0 else 0.0
-    if not 0.50 <= raw_share <= 0.85:
-        raise ValueError("PROGRAMME_RAW_SHARE_OUT_OF_BAND_SELECT_DIFFERENT_SOURCES")
 
     return {
         "planned_per_source": planned_per_source,

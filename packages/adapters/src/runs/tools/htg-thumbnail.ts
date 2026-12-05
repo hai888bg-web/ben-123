@@ -20,7 +20,7 @@ const inputSchema = z.object({
   original_sha256: hex,
   artifact_sha256: hex,
   package_sha256: hex,
-  image_base64: z.string().max(270_000),
+  image_base64: z.string(),
 });
 const statusSchema = z.object({ jobs: z.array(z.object({ id: z.string(), state: z.string() })) });
 const hash = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
@@ -52,10 +52,10 @@ export async function createHtgThumbnail(ctx: RunContext, jobId: string) {
   const snapshot = statusSchema.parse(await htgRead("status", scope + ".json", 512_000));
   if (!snapshot.jobs.some((j) => j.id === jobId && j.state === "WAITING_THUMBNAIL"))
     return { status: "THUMBNAIL_NOT_WAITING" };
-  const input = inputSchema.parse(await htgRead("thumbnail-inputs", key + ".json", 300_000));
+  const input = inputSchema.parse(await htgRead("thumbnail-inputs", key + ".json", 16_000_000));
   if (input.job_id !== jobId || input.scope !== scope) return { status: "DENIED" };
   const bytes = Buffer.from(input.image_base64, "base64");
-  if (bytes.byteLength > 200_000 || hash(bytes) !== input.original_sha256)
+  if (hash(bytes) !== input.original_sha256)
     return { status: "THUMBNAIL_INVALID_INPUT" };
   const identity = hash(key + "|" + input.artifact_sha256 + "|" + input.original_sha256);
   const requestId =
@@ -100,24 +100,12 @@ export async function createHtgThumbnail(ctx: RunContext, jobId: string) {
           { prompt, reference: bytes, aspectRatio: "16:9", model: source.record.model },
           { ...ctx.context, signal: lease.signal },
         );
-        const sharp = (await import("sharp")).default;
-        let output: Buffer | undefined;
-        for (const quality of [88, 76, 64, 52, 40]) {
-          const data = await sharp(result.bytes, { limitInputPixels: 16_000_000 })
-            .resize(1280, 720, { fit: "cover" })
-            .jpeg({ quality })
-            .toBuffer();
-          if (data.length <= 200_000) {
-            output = data;
-            break;
-          }
-        }
-        if (!output) throw Error("IMAGE_OUTPUT_TOO_LARGE");
+        // Keep only 16:9 aspect ratio; accept any byte size returned by the image API.
+        const output = Buffer.from(result.bytes);
         payload = { ...binding, image_base64: output.toString("base64") };
       } catch (error) {
         const message =
-          error instanceof Error &&
-          ["IMAGE_EDIT_PROVIDER_REQUIRED", "IMAGE_OUTPUT_TOO_LARGE"].includes(error.message)
+          error instanceof Error && error.message === "IMAGE_EDIT_PROVIDER_REQUIRED"
             ? error.message
             : "IMAGE_EDIT_FAILED";
         payload = { ...binding, error: message };
