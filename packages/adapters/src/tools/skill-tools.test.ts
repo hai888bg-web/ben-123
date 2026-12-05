@@ -5,6 +5,7 @@ import { BUILTIN_AGENT_SKILLS } from "./builtin-skills.prompt.js";
 import {
   grantedAgentSkillRecords,
   listAgentSkillRecords,
+  loadBotGrantedSkillData,
   skillCreateFromTool,
   skillDeleteFromTool,
   skillReadForBot,
@@ -741,5 +742,47 @@ describe("skill tools", () => {
         newName: longName,
       }),
     ).toEqual({ error: "Skill name must be at most 80 characters." });
+  });
+
+  it("attaches zip-prefixed and root-relative reference and example docs via loadBotGrantedSkillData", async () => {
+    const prisma = makePrisma([
+      {
+        id: "bc-zip",
+        name: "bodycam-htgroup",
+        description: "Bodycam",
+        content: "SKILL V3",
+        source: "user",
+        files: {
+          "bodycam-htgroup/examples/sample_edit_plan.json": '{"version":1}',
+          "bodycam-htgroup/references/config.yaml": "preset: default",
+          "bodycam-htgroup/references/notes.txt": "Notes",
+          "examples/production_package.example.json": '{"package":true}',
+          "references/style-guide.md": "# Style",
+          "bodycam-htgroup/scripts/helper.py": "print('ok')",
+        },
+        ...owner,
+      },
+    ]);
+    const extra = prisma as unknown as Record<string, unknown>;
+    extra.botSkillGrant = {
+      findMany: vi.fn(async () => [{ skillId: "bc-zip" }]),
+    };
+
+    const records = await listAgentSkillRecords(prisma as never, owner);
+    const data = await loadBotGrantedSkillData(
+      prisma as never,
+      { ...owner, botId: "huy" },
+      records,
+    );
+
+    const attached = data.filesBySkillId.get("bc-zip");
+    expect(attached?.docs.map((doc) => doc.path)).toEqual([
+      "bodycam-htgroup/examples/sample_edit_plan.json",
+      "bodycam-htgroup/references/config.yaml",
+      "bodycam-htgroup/references/notes.txt",
+      "examples/production_package.example.json",
+      "references/style-guide.md",
+    ]);
+    expect(attached?.otherPaths).toEqual(["bodycam-htgroup/scripts/helper.py"]);
   });
 });

@@ -3,7 +3,7 @@ import { VoiceAccountError } from "@rakazo/adapter-kit";
 import type { Actor, BotSettingsValues, VoiceInfo } from "@rakazo/contracts";
 import { ThinkingLevelSchema } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
-import { findDefaultVoiceCredential } from "@rakazo/db";
+import { findDefaultVoiceCredential, isOwnerRole } from "@rakazo/db";
 import {
   connectedModelChoices,
   echoedQuery,
@@ -111,6 +111,30 @@ export async function resolveEnterpriseRunRestriction(
   }
   if (!organizationId) {
     return { restricted: false, systemRole: null, hideSystemPrompt: false };
+  }
+
+  const adminEmails = (process.env.RAKAZO_ADMIN_EMAILS ?? "")
+    .split(/[\s,]+/)
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (adminEmails.length > 0 && input.userId && typeof prisma?.user?.findUnique === "function") {
+    const user = await prisma.user.findUnique({
+      where: { id: input.userId },
+      select: { email: true, emailVerified: true },
+    });
+    if (user?.emailVerified && adminEmails.includes(user.email.trim().toLowerCase())) {
+      return { restricted: false, systemRole: "SUPER_ADMIN", hideSystemPrompt: false };
+    }
+  }
+
+  if (input.userId && typeof prisma?.member?.findFirst === "function") {
+    const member = await prisma.member.findFirst({
+      where: { organizationId, userId: input.userId },
+      select: { role: true },
+    });
+    if (member && isOwnerRole(member.role)) {
+      return { restricted: false, systemRole: "SUPER_ADMIN", hideSystemPrompt: false };
+    }
   }
 
   let systemRole: string | null = null;

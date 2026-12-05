@@ -144,6 +144,7 @@ export {
 } from "./primitives/time.js";
 export * from "./primitives/user-error.js";
 export * from "./primitives/utf8.js";
+export * from "./routines/htg-daily.js";
 export * from "./routines/inbound-routine.js";
 export * from "./routines/protected-workflow.js";
 export * from "./routines/routine-dispatch.js";

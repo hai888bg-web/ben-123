@@ -146,7 +146,7 @@ async function writeHtgScope(opts: {
   userId: string;
   spaceId: string;
   bots: Record<string, string>;
-  previewRoutineId: string;
+  previewRoutineId?: string | null;
   productionRoutineId: string;
 }): Promise<string> {
   const key = htgScopeKey(opts.userId, opts.spaceId);
@@ -158,7 +158,7 @@ async function writeHtgScope(opts: {
   const wakeups = {
     enabled: true,
     after: Date.now() / 1000,
-    previewRoutineId: opts.previewRoutineId,
+    ...(opts.previewRoutineId ? { previewRoutineId: opts.previewRoutineId } : {}),
     productionRoutineId: opts.productionRoutineId,
   };
   const obj = { version: 1, userId: opts.userId, spaceId: opts.spaceId, bots: opts.bots, wakeups };
@@ -188,7 +188,7 @@ async function writeHtgScope(opts: {
       | undefined;
     if (priorWakeups) {
       if (
-        priorWakeups.previewRoutineId !== opts.previewRoutineId ||
+        (priorWakeups.previewRoutineId ?? undefined) !== (opts.previewRoutineId ?? undefined) ||
         priorWakeups.productionRoutineId !== opts.productionRoutineId
       ) {
         throw new ClientError(
@@ -685,17 +685,18 @@ export async function provisionHtGroup(
     }
   });
 
-  // 5. Đăng ký scope. Production = routine hằng ngày (06:00/07:00), preview = routine còn lại.
+  // 5. Đăng ký scope. Production = routine hằng ngày (06:00/07:00), preview = routine còn lại (nếu có).
   const { production, preview } = resolveProductionAndPreviewRoutines(blueprint.routines);
+  const routineNames = [production.name, ...(preview ? [preview.name] : [])];
   const routines = await runAsSystem("resolve provisioned HTG routine ids", async () =>
     deps.prisma.routine.findMany({
-      where: { userId: input.userId, spaceId, name: { in: [production.name, preview.name] } },
+      where: { userId: input.userId, spaceId, name: { in: routineNames } },
       select: { id: true, name: true },
     }),
   );
   const productionRoutineId = routines.find((r) => r.name === production.name)?.id;
-  const previewRoutineId = routines.find((r) => r.name === preview.name)?.id;
-  if (!productionRoutineId || !previewRoutineId) {
+  const previewRoutineId = preview ? routines.find((r) => r.name === preview.name)?.id : undefined;
+  if (!productionRoutineId || (preview && !previewRoutineId)) {
     throw new ClientError(
       "CONFLICT",
       "Không xác định được routine preview/production để đăng ký scope HTG.",
@@ -709,7 +710,7 @@ export async function provisionHtGroup(
         userId: input.userId,
         spaceId,
         bots: Object.fromEntries(botsById.entries()),
-        previewRoutineId,
+        ...(previewRoutineId ? { previewRoutineId } : {}),
         productionRoutineId,
       });
 

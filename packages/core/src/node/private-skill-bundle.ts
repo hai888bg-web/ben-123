@@ -189,7 +189,12 @@ export function inspectPrivateSkillZip(bytes: Buffer): PrivateSkillBundle {
     content: utf8.decode(source),
     entryPaths: [...files.keys()].sort(),
     references: [...files.entries()]
-      .filter(([name]) => name !== entrypoint && /\.md$/i.test(name))
+      .filter(
+        ([name]) =>
+          name !== entrypoint &&
+          (/\.(?:md|txt)$/i.test(name) ||
+            /^(?:[^/]+\/)?(?:references|examples)\/.*\.(?:md|txt|json|ya?ml)$/i.test(name)),
+      )
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([name, data]) => ({ path: name, content: utf8.decode(data) })),
     expandedBytes: total,
@@ -239,15 +244,15 @@ export async function readBoundedPrivateFile(
 export type PrivateBotSkillScope = { userId: string; spaceId: string; botId: string };
 export type PrivateBotSkillAssignment = PrivateBotSkillScope & { skillId: string; sha256: string };
 
-/** Resolve one exact server-owned account/Space/bot Skill assignment and verify its pinned bytes. */
-export async function readPrivateBotSkillAssignment(
+/** Resolve all valid server-owned account/Space/bot Skill assignments and verify their pinned bytes. */
+export async function readPrivateBotSkillAssignments(
   scope: PrivateBotSkillScope,
   root = privateSkillsRoot(),
-): Promise<PrivateBotSkillAssignment | null> {
+): Promise<PrivateBotSkillAssignment[]> {
   try {
     const bytes = await readBoundedPrivateFile(root, PRIVATE_BOT_SKILL_ASSIGNMENTS, 16 * 1024);
     const value: unknown = JSON.parse(bytes.toString("utf8"));
-    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
     const record = value as Record<string, unknown>;
     if (
       Object.keys(record).some((key) => !["version", "assignments"].includes(key)) ||
@@ -255,7 +260,7 @@ export async function readPrivateBotSkillAssignment(
       !Array.isArray(record.assignments) ||
       record.assignments.length > 32
     )
-      return null;
+      return [];
     const matches = record.assignments.filter(
       (entry): entry is Record<string, unknown> =>
         Boolean(entry && typeof entry === "object" && !Array.isArray(entry)) &&
@@ -263,37 +268,80 @@ export async function readPrivateBotSkillAssignment(
         (entry as Record<string, unknown>).spaceId === scope.spaceId &&
         (entry as Record<string, unknown>).botId === scope.botId,
     );
-    if (matches.length !== 1) return null;
-    const match = matches[0]!;
-    if (
-      Object.keys(match).some(
-        (key) => !["userId", "spaceId", "botId", "skillId", "sha256"].includes(key),
-      ) ||
-      ["userId", "spaceId", "botId"].some(
-        (key) =>
-          typeof match[key] !== "string" || !match[key] || (match[key] as string).length > 256,
-      ) ||
-      typeof match.skillId !== "string" ||
-      !PRIVATE_SKILL_NAME.test(match.skillId) ||
-      !match.skillId.toLowerCase().endsWith(".zip") ||
-      typeof match.sha256 !== "string" ||
-      !/^[a-f0-9]{64}$/.test(match.sha256)
-    )
-      return null;
-    const skillBytes = await readBoundedPrivateFile(root, match.skillId, MAX_PRIVATE_ZIP_BYTES);
-    if (createHash("sha256").update(skillBytes).digest("hex") !== match.sha256) return null;
-    // A matching digest is not enough: fail closed if the pinned package is no longer a valid Skill ZIP.
-    readPrivateSkillContent(match.skillId, skillBytes);
-    return {
-      userId: match.userId as string,
-      spaceId: match.spaceId as string,
-      botId: match.botId as string,
-      skillId: match.skillId,
-      sha256: match.sha256,
-    };
+    const valid: PrivateBotSkillAssignment[] = [];
+    for (const match of matches) {
+      if (
+        Object.keys(match).some(
+          (key) => !["userId", "spaceId", "botId", "skillId", "sha256"].includes(key),
+        ) ||
+        ["userId", "spaceId", "botId"].some(
+          (key) =>
+            typeof match[key] !== "string" || !match[key] || (match[key] as string).length > 256,
+        ) ||
+        typeof match.skillId !== "string" ||
+        !PRIVATE_SKILL_NAME.test(match.skillId) ||
+        !match.skillId.toLowerCase().endsWith(".zip") ||
+        typeof match.sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/.test(match.sha256)
+      )
+        continue;
+      const skillBytes = await readBoundedPrivateFile(root, match.skillId, MAX_PRIVATE_ZIP_BYTES);
+      if (createHash("sha256").update(skillBytes).digest("hex") !== match.sha256) continue;
+      // A matching digest is not enough: fail closed if the pinned package is no longer a valid Skill ZIP.
+      readPrivateSkillContent(match.skillId, skillBytes);
+      valid.push({
+        userId: match.userId as string,
+        spaceId: match.spaceId as string,
+        botId: match.botId as string,
+        skillId: match.skillId,
+        sha256: match.sha256,
+      });
+    }
+    return valid;
   } catch {
-    return null;
+    return [];
   }
+}
+
+/** Resolve one exact server-owned account/Space/bot Skill assignment and verify its pinned bytes. */
+export async function readPrivateBotSkillAssignment(
+  scope: PrivateBotSkillScope,
+  root = privateSkillsRoot(),
+): Promise<PrivateBotSkillAssignment | null> {
+  const assignments = await readPrivateBotSkillAssignments(scope, root);
+  return assignments.length === 1 ? assignments[0]! : null;
+}
+
+/** Load all hash-pinned private Skills for a bot into trusted server prompt context. */
+export async function readPrivateBotSkillsForRun(
+  scope: PrivateBotSkillScope,
+  root = privateSkillsRoot(),
+): Promise<
+  Array<{
+    name: string;
+    content: string;
+    references: Array<{ path: string; content: string }>;
+  }>
+> {
+  const assignments = await readPrivateBotSkillAssignments(scope, root);
+  const loaded: Array<{
+    name: string;
+    content: string;
+    references: Array<{ path: string; content: string }>;
+  }> = [];
+  for (const assignment of assignments) {
+    try {
+      const bytes = await readBoundedPrivateFile(root, assignment.skillId, MAX_PRIVATE_ZIP_BYTES);
+      if (createHash("sha256").update(bytes).digest("hex") !== assignment.sha256) continue;
+      const bundle = readPrivateSkillContent(assignment.skillId, bytes);
+      loaded.push({
+        name: assignment.skillId.replace(/\.zip$/i, ""),
+        content: bundle.content,
+        references: bundle.references,
+      });
+    } catch {}
+  }
+  return loaded;
 }
 
 /** Load a hash-pinned private Skill into trusted server prompt context, never an employee DTO. */

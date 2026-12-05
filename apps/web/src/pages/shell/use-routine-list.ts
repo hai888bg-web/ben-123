@@ -1,5 +1,5 @@
 import type { Bot, Routine, ThreadSnapshot } from "@rakazo/contracts";
-import { isActive } from "@rakazo/core";
+import { isActive, isHtgDailyRoutineName } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging/best-effort";
 import { useQuery } from "@tanstack/react-query";
 import type { ComponentProps, RefObject } from "react";
@@ -53,11 +53,7 @@ export function useRoutineList({
         : (cachedRoutines ?? []);
   const adminDaily =
     (IS_ADMIN_EDITION || IS_EMPLOYEE_EDITION) && active?.name === "Sỹ"
-      ? routines.find(
-          (routine) =>
-            routine.name === "HT-GROUP — QUY TRÌNH HẰNG NGÀY" ||
-            routine.name.startsWith("HT-GROUP — QUÉT YOUTUBE "),
-        )
+      ? routines.find((routine) => isHtgDailyRoutineName(routine.name))
       : undefined;
   // Poll the daily card on both Admin and Employee editions. TanStack keys include user and space.
   const dailyStatus = useQuery(

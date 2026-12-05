@@ -892,6 +892,18 @@ def main(argv=None):
                         help="chế độ vòng quét 60 giây: đọc orchestrator-arm.json rồi ghi nhật ký gọn")
     args = parser.parse_args(argv)
 
+    if args.cycle or args.act:
+        print(
+            json.dumps(
+                {
+                    "status": "DEPRECATED",
+                    "message": "orchestrator.py --cycle/--act is retired; workflow.py and native wakeups handle same-job retries.",
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
     root = pathlib.Path(args.root)
 
     if args.cycle:

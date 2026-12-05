@@ -41,6 +41,7 @@ import {
   eligibleWaitingTextAnswer,
   findTextAnswerableAsks,
   IsolationError,
+  isOwnerRole,
   listGrantedBotIdsForUser,
   loadMessageAuthor,
   lockSpaceGroup,
@@ -457,19 +458,49 @@ export async function isEmployeeActor(
       });
       spaceOrgId = space?.organizationId ?? null;
     }
+    const checkOwnerInOrg = async (organizationId: string | null | undefined): Promise<boolean> => {
+      if (!organizationId || typeof prisma.member?.findFirst !== "function") return false;
+      const member = await prisma.member.findFirst({
+        where: { userId: actor.userId, organizationId },
+        select: { role: true },
+      });
+      return Boolean(member && isOwnerRole(member.role));
+    };
+    if (spaceOrgId && (await checkOwnerInOrg(spaceOrgId))) {
+      // Check if this is an empty personal signup org falling back to a separate enterprise org;
+      // an owner of the target enterprise org itself is never treated as an employee.
+      const hasOrgLicense = await prisma.employeeLicense.findFirst({
+        where: { organizationId: spaceOrgId },
+        select: { id: true },
+      });
+      const org =
+        typeof prisma.organization?.findUnique === "function"
+          ? await prisma.organization.findUnique({
+              where: { id: spaceOrgId },
+              select: { slug: true },
+            })
+          : null;
+      if (!org?.slug?.startsWith("user-") || hasOrgLicense) {
+        return false;
+      }
+    }
     const license =
       (spaceOrgId
         ? await prisma.employeeLicense.findFirst({
             where: { userId: actor.userId, organizationId: spaceOrgId },
-            select: { systemRole: true },
+            select: { systemRole: true, organizationId: true },
           })
         : null) ??
       (await prisma.employeeLicense.findFirst({
         where: { userId: actor.userId },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        select: { systemRole: true },
+        select: { systemRole: true, organizationId: true },
       }));
     if (!license) return false;
+    if (license.systemRole === "SUPER_ADMIN") return false;
+    if (license.organizationId && (await checkOwnerInOrg(license.organizationId))) {
+      return false;
+    }
     return license.systemRole === "EMPLOYEE" || license.systemRole === "REVIEWER";
   });
 }

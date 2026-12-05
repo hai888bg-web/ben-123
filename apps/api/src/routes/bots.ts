@@ -2,6 +2,7 @@ import { ORPCError } from "@orpc/server";
 import {
   archiveBot,
   carriedBotModelPin,
+  ENTERPRISE_RESTRICTED_BUILTIN_TOOLS,
   forgetPageShareSecrets,
   groupsRemovedByDeletingBot,
   readBotNarrationVoiceConfig,
@@ -13,8 +14,13 @@ import {
   wakeRun,
 } from "@rakazo/adapters";
 import type { Actor, Bot } from "@rakazo/contracts";
-import { botInboundPath, botInboundUrl, resolveBotAvatarSet } from "@rakazo/contracts";
-import { ClientError, displayName } from "@rakazo/core";
+import {
+  botInboundPath,
+  botInboundUrl,
+  ENTERPRISE_ERROR_CODES,
+  resolveBotAvatarSet,
+} from "@rakazo/contracts";
+import { ClientError, displayName, findBotTemplate } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import {
   botProfileLabelsChanged,
@@ -150,7 +156,12 @@ export function botsRoutes(ctx: RouterContext) {
         assertNotEmployee(context.enterprise);
         // Older apps always send Original, which would pin every new bot to it.
         const { avatarSet: _ignored, ...request } = input;
-        const bot = await repos.createBot(context.actor, request);
+        const bot = await repos.createBot(context.actor, {
+          ...request,
+          ...(context.enterprise.isEmployee
+            ? { disabledBuiltinTools: [...ENTERPRISE_RESTRICTED_BUILTIN_TOOLS] }
+            : {}),
+        });
         await enqueueBotIntroRun(deps, context.actor, bot).catch((error) => {
           getLogger().error("bot intro run enqueue", error);
         });
@@ -163,11 +174,22 @@ export function botsRoutes(ctx: RouterContext) {
       // An imported bot starts inert: no intro run, paused routines, unapproved servers.
       importCreate: authed.bots.importCreate.handler(async ({ context, input }) => {
         assertNotEmployee(context.enterprise);
-        return createImportedBot(agentImportServices, context.actor, input, context.signal);
+        if (context.enterprise.isEmployee && input.selection.skills.length > 0) {
+          throw new ClientError(
+            "FORBIDDEN",
+            "Employees cannot import or create agent skills.",
+            ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+          );
+        }
+        return createImportedBot(agentImportServices, context.actor, input, context.signal, {
+          disallowSkills: context.enterprise.isEmployee,
+        });
       }),
       importMany: authed.bots.importMany.handler(async ({ context, input }) => {
         assertNotEmployee(context.enterprise);
-        return createImportedBots(agentImportServices, context.actor, input, context.signal);
+        return createImportedBots(agentImportServices, context.actor, input, context.signal, {
+          disallowSkills: context.enterprise.isEmployee,
+        });
       }),
       importSetupState: authed.bots.importSetupState.handler(async ({ context, input }) => {
         assertNotEmployee(context.enterprise);
@@ -184,16 +206,34 @@ export function botsRoutes(ctx: RouterContext) {
       // Like an import, the bot starts inert: no intro run, and its routines are paused.
       createFromTemplate: authed.bots.createFromTemplate.handler(async ({ context, input }) => {
         assertNotEmployee(context.enterprise);
+        if (context.enterprise.isEmployee) {
+          const template = findBotTemplate(input.templateId);
+          if (template && template.skills.length > 0) {
+            throw new ClientError(
+              "FORBIDDEN",
+              "Employees cannot create bots from templates that include agent skills.",
+              ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+            );
+          }
+        }
         return createBotFromTemplate(
           agentImportServices,
           () => managedAppCatalog(deps.connectors, context.actor, "bots.createFromTemplate"),
           context.actor,
           input,
           context.signal,
+          { disallowSkills: context.enterprise.isEmployee },
         );
       }),
       duplicate: authed.bots.duplicate.handler(async ({ context, input }) => {
         assertNotEmployee(context.enterprise);
+        if (context.enterprise.isEmployee) {
+          throw new ClientError(
+            "FORBIDDEN",
+            "Employees cannot duplicate bots.",
+            ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+          );
+        }
         const source = await repos.getBot(context.actor, input.botId);
         const duplicate = await repos.createBot(context.actor, {
           name: duplicateBotName(source.name),

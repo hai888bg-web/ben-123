@@ -18,7 +18,12 @@ import {
   userRunError,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import { databaseOutage, retryWhileDatabaseUnavailable, spaceTakesWork } from "@rakazo/db";
+import {
+  closeOpenWorkSessionForTask,
+  databaseOutage,
+  retryWhileDatabaseUnavailable,
+  spaceTakesWork,
+} from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { sanitizedError } from "@rakazo/logging/monitoring";
 import { sleepDeferReason } from "../../computers/computer-idle.js";
@@ -123,6 +128,16 @@ export async function failRunBeforeTurn(
     error: message,
   });
   if (!failed) return false;
+  if (!failed.continuationRunId) {
+    await bestEffort(
+      "close work session on early fail",
+      closeOpenWorkSessionForTask(deps.prisma, {
+        botId: run.botId,
+        taskId: run.taskId,
+        reason: "rotated",
+      }),
+    );
+  }
   await enqueueSteeringContinuation(deps, failed.continuationRunId);
   if (run.trigger === "bot_message") {
     await returnBotMessageOutcome(

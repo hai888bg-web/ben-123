@@ -358,12 +358,18 @@ export function spacesRoutes(ctx: RouterContext) {
       const [thread, routines] = active
         ? await (async () => {
             if (!employee) {
-              return Promise.all([
+              const [snap, routineList] = await Promise.all([
                 resolveThreadTarget(deps.prisma, actor, { botId: active.id }).then((target) =>
                   threadSnapshot(deps, target, actor.userId),
                 ),
                 listRoutinesDto(deps, actor, active.id),
               ]);
+              return [
+                snap,
+                context.enterprise.isEmployee
+                  ? routineList.map((routine) => ({ ...routine, prompt: "" }))
+                  : routineList,
+              ] as const;
             }
             const target = await resolveThreadTarget(
               deps.prisma,

@@ -38,6 +38,116 @@ import { errorText } from "../../lib/query/user-error";
 import { SpendingLimitSettings } from "../billing/SpendingLimitSettings";
 import { SettingsGroup, SettingsRow } from "./SettingsRows";
 
+const TOOL_VI_DESCRIPTIONS: Record<string, string> = {
+  add_mcp_server: "Thêm máy chủ MCP",
+  archive_bot: "Lưu trữ bot",
+  ask_user: "Hỏi người dùng",
+  attach_file: "Đính kèm tệp",
+  board_tickets: "Xem thẻ công việc trên bảng",
+  browser_act: "Thao tác trên trình duyệt",
+  browser_navigate: "Điều hướng trình duyệt",
+  browser_snapshot: "Chụp ảnh/trạng thái trình duyệt",
+  call_user: "Gọi cho người dùng",
+  claim_email_address: "Đăng ký địa chỉ email",
+  cloud_agent_cancel: "Hủy tác vụ cloud agent",
+  cloud_agent_launch: "Khởi chạy cloud agent",
+  cloud_agent_reply: "Phản hồi cloud agent",
+  cloud_agent_status: "Xem trạng thái cloud agent",
+  complete_reminder: "Hoàn thành lời nhắc",
+  computer_act: "Thao tác điều khiển máy tính",
+  computer_observe: "Quan sát màn hình máy tính",
+  connect_agent: "Kết nối với agent khác",
+  connect_app: "Kết nối ứng dụng",
+  create_calendar_event: "Tạo sự kiện lịch",
+  create_child_routine: "Tạo lịch chạy cho bot con",
+  create_group: "Tạo nhóm bot",
+  create_reminder: "Tạo lời nhắc",
+  create_space: "Tạo không gian làm việc",
+  delete_email: "Xóa email",
+  delete_shared_memory: "Xóa bộ nhớ dùng chung",
+  end_call: "Kết thúc cuộc gọi",
+  feedback: "Gửi phản hồi / báo lỗi",
+  forget_memory: "Quên/xóa ký ức",
+  forget_secret: "Xóa bí mật/khóa đã lưu",
+  generate_image: "Tạo hình ảnh",
+  generate_secret: "Tạo chuỗi bí mật/mật khẩu",
+  generate_video: "Tạo video",
+  handoff_to_bot: "Bàn giao việc cho bot khác",
+  launch_app: "Mở ứng dụng",
+  list_calendar_events: "Xem danh sách sự kiện lịch",
+  list_calendars: "Xem danh sách lịch",
+  list_files: "Liệt kê tệp/thư mục",
+  list_fleet: "Xem danh sách đội bot",
+  list_reminders: "Xem danh sách lời nhắc",
+  list_secrets: "Xem danh sách bí mật/khóa",
+  message_agent: "Nhắn tin cho agent",
+  message_bot: "Nhắn tin cho bot",
+  message_user: "Nhắn tin cho người dùng",
+  open_path: "Mở đường dẫn/tệp",
+  organize_bot: "Sắp xếp/phân nhóm bot",
+  paid_request: "Yêu cầu trả phí",
+  post_to_group: "Đăng tin lên nhóm",
+  purchase_status: "Xem trạng thái mua hàng",
+  read_email: "Đọc email",
+  read_file: "Đọc nội dung tệp",
+  read_history: "Đọc lịch sử trò chuyện",
+  read_meeting_transcript: "Đọc bản chép lời cuộc họp",
+  recall_memory: "Truy xuất ký ức",
+  reflect_memory: "Tổng hợp/suy ngẫm ký ức",
+  remember: "Ghi nhớ thông tin dùng chung",
+  remove_mcp_server: "Xóa máy chủ MCP",
+  render_plot: "Vẽ biểu đồ/đồ thị",
+  request_purchase: "Yêu cầu mua hàng/thanh toán",
+  request_secret: "Yêu cầu người dùng cung cấp bí mật",
+  request_takeover: "Yêu cầu người dùng tiếp quản",
+  respond_agent_connection: "Phản hồi kết nối agent",
+  run_subagent: "Chạy subagent (tác nhân phụ)",
+  save_memory: "Lưu ký ức",
+  save_page: "Lưu trang web",
+  schedule_cancel: "Hủy lịch hẹn/tác vụ định kỳ",
+  schedule_create: "Tạo lịch hẹn/tác vụ định kỳ",
+  schedule_list: "Xem danh sách lịch hẹn",
+  schedule_update: "Cập nhật lịch hẹn",
+  scratchpad_add: "Thêm ghi chú nháp",
+  scratchpad_complete: "Đánh dấu xong ghi chú nháp",
+  scratchpad_list: "Xem danh sách ghi chú nháp",
+  scratchpad_remove: "Xóa ghi chú nháp",
+  scratchpad_update: "Cập nhật ghi chú nháp",
+  search_history: "Tìm kiếm lịch sử trò chuyện",
+  secret_request: "Yêu cầu cấp bí mật/khóa",
+  send_email: "Gửi email",
+  service_call: "Gọi dịch vụ/API ngoài",
+  set_child_bot_model: "Đặt mô hình AI cho bot con",
+  set_child_instructions: "Đặt hướng dẫn cho bot con",
+  shell: "Chạy lệnh terminal/shell",
+  skill_create: "Tạo kỹ năng mới",
+  skill_delete: "Xóa kỹ năng",
+  skill_read: "Đọc kỹ năng",
+  skill_update: "Cập nhật kỹ năng",
+  spawn_bot: "Tạo bot mới",
+  task_catalog: "Xem danh mục tác vụ",
+  ticket_comment: "Bình luận vào thẻ công việc",
+  ticket_create: "Tạo thẻ công việc",
+  ticket_get: "Xem chi tiết thẻ công việc",
+  ticket_update: "Cập nhật thẻ công việc",
+  update_bot: "Cập nhật thông tin bot",
+  update_group: "Cập nhật nhóm bot",
+  update_preferences: "Cập nhật tùy chọn cá nhân",
+  user_computer_act: "Thao tác trên máy tính người dùng",
+  user_computer_list: "Liệt kê máy tính người dùng",
+  user_computer_observe: "Quan sát máy tính người dùng",
+  user_computer_shell: "Chạy lệnh trên máy tính người dùng",
+  web_fetch: "Tải nội dung trang web",
+  web_search: "Tìm kiếm trên web",
+  write_file: "Ghi/tạo tệp",
+};
+
+function formatToolLabel(matchValue: string, baseLabel: string, locale: string): string {
+  if (!locale.startsWith("vi")) return baseLabel;
+  const vi = TOOL_VI_DESCRIPTIONS[matchValue.toLowerCase()];
+  return vi ? `${baseLabel} (${vi})` : baseLabel;
+}
+
 type Change =
   | { kind: "mode"; mode: ApprovalMode }
   | { kind: "rule"; rule: Pick<ActionApprovalRule, "effect" | "matchKind" | "matchValue"> }
@@ -238,10 +348,14 @@ function AddRulePicker({
   disabled: boolean;
   onPick: (choice: ApprovalRuleChoice) => void;
 }) {
-  const { t } = useLingui();
+  const { t, i18n } = useLingui();
   const searchRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
-  const { query, setQuery, visible } = useListSearch(choices, {
+  const localizedChoices = choices.map((choice) => ({
+    ...choice,
+    label: formatToolLabel(choice.matchValue, choice.label, i18n.locale),
+  }));
+  const { query, setQuery, visible } = useListSearch(localizedChoices, {
     text: (choice) => [choice.label, choice.matchValue],
   });
   const item = (choice: ApprovalRuleChoice) => (
@@ -272,7 +386,7 @@ function AddRulePicker({
         <Plus aria-hidden data-icon="inline-start" />
         <Trans>Add rule</Trans>
       </PopoverTrigger>
-      <PopoverContent initialFocus={searchRef} className="w-72 gap-0 p-0" align="end">
+      <PopoverContent initialFocus={searchRef} className="w-96 gap-0 p-0" align="end">
         <Command label={t`Search tools`} shouldFilter={false}>
           <ListSearchInput
             command
@@ -308,8 +422,10 @@ function RuleControls({
   onEffect: (effect: ActionApprovalRule["effect"]) => void;
   onRemove: () => void;
 }) {
-  const { t } = useLingui();
-  const label = approvalRuleLabel(rule);
+  const { t, i18n } = useLingui();
+  const baseLabel = approvalRuleLabel(rule);
+  const label =
+    rule.matchKind === "tool" ? formatToolLabel(rule.matchValue, baseLabel, i18n.locale) : baseLabel;
   const effects = approvalRuleEffectChoices(rule);
   const options: Record<ActionApprovalRule["effect"], string> = {
     always_allow: t`Allow`,

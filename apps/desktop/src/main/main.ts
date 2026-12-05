@@ -26,6 +26,7 @@ import {
   shell,
   systemPreferences,
 } from "electron";
+import { registerAiGateway } from "./ai-gateway/gateway-service.js";
 import { createBrowserAuthHandlers } from "./auth/browser-auth.js";
 import { chooseLinuxKeyring, deviceTokenCipher } from "./auth/device-token-cipher.js";
 import { associatedPasskeyRpIds } from "./auth/passkeys.js";
@@ -49,6 +50,7 @@ import {
   serverHeadersFor,
 } from "./setup/setup-config.js";
 import {
+  applyConsolidatedUserDataPaths,
   clearSetup,
   readSavedSetup,
   readUiLocale,
@@ -149,7 +151,7 @@ import { isMcpOAuthServerId, mcpOAuthPartition } from "./windows/window-open.js"
 
 process.setSourceMapsEnabled(true);
 installDesktopEarlyErrorReporting();
-const PERFORMANCE_USER_DATA = process.env.RAKAZO_PERFORMANCE_USER_DATA;
+const BOT_USER_DATA_DIR = path.join(os.homedir(), "BOT", "HT-Group-Data");
 /** Test hook: where the app-managed stack answers. Mode `new` still requires loopback. */
 const LOCAL_WEB_URL = process.env.RAKAZO_LOCAL_WEB_URL?.trim() || DEFAULT_LOCAL_WEB_URL;
 const DESKTOP_STACK_PROBE_PATH = "/.well-known/rakazo-desktop-stack";
@@ -169,10 +171,7 @@ const updaterEnvironment = {
 let hostScreen: HostScreen | undefined;
 markOnce("rk:main:module-evaluated");
 chooseLinuxKeyring();
-if (PERFORMANCE_USER_DATA) {
-  app.setPath("userData", PERFORMANCE_USER_DATA);
-  app.setPath("sessionData", path.join(PERFORMANCE_USER_DATA, "session"));
-}
+applyConsolidatedUserDataPaths(app, BOT_USER_DATA_DIR, process.env.RAKAZO_PERFORMANCE_USER_DATA);
 app.once("will-finish-launching", () => markOnce("rk:main:will-finish-launching"));
 app.once("ready", () => markOnce("rk:main:ready"));
 // Includes fresh partitions and popup-created sessions, before they load remote content.
@@ -197,13 +196,13 @@ async function saveHostChoice(computerHost: "docker" | "this-mac") {
     }),
   );
 }
-const localComputerChoice = createLocalComputerChoice({
-  save: saveHostChoice,
-  revoke: () => desktop.hostComputer?.revoke(),
-  settled: () => installApplicationMenu(),
-});
-const persistHostChoice = localComputerChoice.persist;
-const revokeLocalComputerAccess = localComputerChoice.revoke;
+const { persist: persistHostChoice, revoke: revokeLocalComputerAccess } = createLocalComputerChoice(
+  {
+    save: saveHostChoice,
+    revoke: () => desktop.hostComputer?.revoke(),
+    settled: () => installApplicationMenu(),
+  },
+);
 const installApplicationMenu = applicationMenuInstaller({
   revokeLocalComputerAccess,
   updaterEnvironment,
@@ -231,7 +230,7 @@ async function probeServer(
         ok: false,
         status: response.status,
         url,
-        error: t("That address redirects elsewhere. Enter the final Rakazo server address."),
+        error: t("That address redirects elsewhere. Enter the final HT-Group server address."),
       };
     }
     if (!response.ok) {
@@ -248,7 +247,7 @@ async function probeServer(
         ok: false,
         status: response.status,
         url,
-        error: t("That address did not respond like a Rakazo server."),
+        error: t("That address did not respond like a HT-Group server."),
       };
     }
     return {
@@ -277,7 +276,7 @@ async function offerDockerMove(userStackDir: string): Promise<StackChoice> {
     return "docker";
   const options: Electron.MessageBoxOptions = {
     type: "question",
-    message: t("Run Rakazo without Docker?"),
+    message: t("Run HT-Group without Docker?"),
     detail: t("Your bots and data move over. Docker is stopped, not removed."),
     buttons: [t("Move"), t("Keep Docker")],
     defaultId: 0,
@@ -614,16 +613,16 @@ app.whenReady().then(async () => {
         type: "info",
         title: t("Mac app control"),
         message: readyForRestart
-          ? t("Restart Rakazo to finish setup")
+          ? t("Restart HT-Group to finish setup")
           : t("Set up Mac app control"),
         detail: readyForRestart
           ? undefined
           : t(
-              "Commands already work. To use apps, allow Accessibility and Screen Recording for Rakazo in System Settings, then restart Rakazo.",
+              "Commands already work. To use apps, allow Accessibility and Screen Recording for HT-Group in System Settings, then restart HT-Group.",
             ),
         buttons: readyForRestart
-          ? [t("Restart Rakazo"), t("Not Now")]
-          : [t("Open System Settings"), t("Restart Rakazo"), t("Not Now")],
+          ? [t("Restart HT-Group"), t("Not Now")]
+          : [t("Open System Settings"), t("Restart HT-Group"), t("Not Now")],
         defaultId: 0,
         cancelId: readyForRestart ? 1 : 2,
         noLink: true,
@@ -829,6 +828,7 @@ app.whenReady().then(async () => {
   app.on("before-quit", browserAuth.cancelAll);
   handleIpc("desktop.oauth.open", browserAuth.open);
   handleIpc("desktop.oauth.cancel", browserAuth.cancel);
+  registerAiGateway();
   // Signing an MCP server in again with another account starts from an empty
   // browser: no cookies, no cached login pages, no stored site data.
   handleIpc("desktop.mcpBrowser.clear", async (_event, serverId) => {
@@ -894,9 +894,7 @@ app.whenReady().then(async () => {
   handleIpc("desktop.passkeys.rpIds", () => passkeyRpIds);
   registerPageApps(userDataDir);
   handleIpc("desktop.monitoring.enabled", () => reportsErrors);
-  handleIpc("desktop.server.change", () => {
-    showSetupWindow();
-  });
+  handleIpc("desktop.server.change", () => void showSetupWindow());
   registerWindowControls();
   const updateState = () => desktop.desktopUpdater.state();
   handleIpc("desktop.update.state", updateState, updateState);

@@ -456,6 +456,34 @@ export async function closeWorkSession(
   return result;
 }
 
+/** Đóng mọi phiên đang mở của một task khi lượt chạy kết thúc vĩnh viễn. */
+export async function closeOpenWorkSessionForTask(
+  prisma: PrismaClient,
+  input: {
+    botId: string;
+    taskId: string | null | undefined;
+    reason: WorkSessionCloseReason;
+    now?: Date;
+  },
+): Promise<void> {
+  if (!input.taskId || typeof prisma?.workSession?.findMany !== "function") return;
+  const openSessions = await prisma.workSession.findMany({
+    where: {
+      botId: input.botId,
+      taskId: input.taskId,
+      state: { in: OPEN_STATES },
+    },
+    select: { id: true },
+  });
+  for (const session of openSessions) {
+    await closeWorkSession(prisma, {
+      sessionId: session.id,
+      reason: input.reason,
+      now: input.now,
+    });
+  }
+}
+
 /** Các phiên gần nhất của bot, mới nhất trước. */
 export async function listWorkSessions(
   prisma: PrismaClient,

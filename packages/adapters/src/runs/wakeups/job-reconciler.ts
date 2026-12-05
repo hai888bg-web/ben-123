@@ -9,6 +9,7 @@ import type { PoolClient } from "pg";
 import { reconcileCallRequests } from "../../calls/call-request.js";
 import { scheduleComputerControlExpiry } from "../../computers/screens/computer-control.js";
 import { returnBotMessageOutcome } from "../../messaging/bot-messages.js";
+import { armDailyScheduleAfterCycle1 } from "../../routines/htg-daily-schedule.js";
 import { returnHelperOutcome } from "../../tasks/background-helpers.js";
 import { messageBlocksText } from "../assembly/run-replies.prompt.js";
 import { findRunRecoveryBlockers } from "../lifecycle/run-recovery.js";
@@ -203,6 +204,11 @@ export function createJobReconciler(
       const auxiliary = await Promise.allSettled([
         reconcileCallRequests(deps),
         reconcileComputerRuns(deps.prisma),
+        armDailyScheduleAfterCycle1({
+          prisma: deps.prisma,
+          jobs: deps.jobs,
+          events: deps.events,
+        }),
       ]);
       for (const result of auxiliary) {
         if (result.status === "rejected") report("auxiliary reconciliation", result.reason);

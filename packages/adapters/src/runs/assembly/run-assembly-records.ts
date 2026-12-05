@@ -1,6 +1,12 @@
 import type { SemanticMemoryProvider } from "@rakazo/adapter-kit";
 import { hasLab, resolveLabs } from "@rakazo/contracts";
-import { BACKGROUND_HELPER_TRIGGER, isMessagingChannelRun, messagingChannelId } from "@rakazo/core";
+import {
+  BACKGROUND_HELPER_TRIGGER,
+  extractForcedSkillName,
+  extractRoutineSkillMentions,
+  isMessagingChannelRun,
+  messagingChannelId,
+} from "@rakazo/core";
 import {
   carryOverOf,
   connectionListIn,
@@ -53,7 +59,7 @@ import {
   loadRunCodeRedactions,
   loadRunLoginRedactions,
 } from "../../secrets/bot-secrets.js";
-import { grantedAgentSkillRecords, listAgentSkillRecords } from "../../tools/skill-tools.js";
+import { listAgentSkillRecords, loadBotGrantedSkillData } from "../../tools/skill-tools.js";
 import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
 import { PausedTurnModelUnlistedError } from "../lifecycle/run-lifecycle.js";
 import {
@@ -61,6 +67,7 @@ import {
   loadRunOrigin,
   RunOriginUnauthorizedError,
 } from "../lifecycle/run-origin.js";
+import { privateHtgRole } from "../tools/run-tools-private-htg.js";
 import { runReplaysToolHistory } from "../turn/tool-step-calls.js";
 import { restoreTurnCheckpoint } from "../turn/turn-checkpoint.js";
 import type { HistoryReach } from "./run-instructions.prompt.js";
@@ -382,18 +389,32 @@ export async function loadRunRecords(
         ...bot,
         enterpriseRestricted: false as const,
       };
+  const invokedSkillNames = [
+    ...(extractForcedSkillName(task.prompt) ? [extractForcedSkillName(task.prompt)!.name] : []),
+    ...extractRoutineSkillMentions(
+      task.prompt,
+      agentSkills.map((skill) => skill.name),
+    ),
+  ];
+  const botSkillData = await loadBotGrantedSkillData(
+    deps.prisma,
+    { spaceId: run.spaceId, userId: run.userId, botId: run.botId },
+    agentSkills,
+    invokedSkillNames,
+  );
   // A restricted run sees only the skills its own bot was granted; nothing else reaches the prompt.
   const visibleAgentSkills = enterpriseRestriction.restricted
-    ? await grantedAgentSkillRecords(
-        deps.prisma,
-        { spaceId: run.spaceId, userId: run.userId, botId: run.botId },
-        agentSkills,
+    ? agentSkills.filter(
+        (skill) => skill.id.startsWith("builtin:") || botSkillData.grantedSkillIds.has(skill.id),
       )
     : agentSkills;
-  // Only unattended employee runs get a fresh automatic context; normal chats,
-  // external channels and saved in-flight turns retain their existing semantics.
+  const isHtgBotRun = enterpriseRestriction.restricted
+    ? false
+    : (await privateHtgRole(run)) !== null;
+  // Unattended employee and HTG-enrolled runs get a fresh automatic context per task;
+  // normal chats, external channels and saved in-flight turns retain their existing semantics.
   const sessionBoundary =
-    enterpriseRestriction.restricted &&
+    (enterpriseRestriction.restricted || isHtgBotRun) &&
     !nonOwnerChatRun &&
     !ownerComputerRoutine &&
     !parts.saved.turnCheckpoint &&
@@ -453,6 +474,8 @@ export async function loadRunRecords(
     configuredMemory,
     savedSkills,
     agentSkills: visibleAgentSkills,
+    grantedSkillIds: botSkillData.grantedSkillIds,
+    skillFilesById: botSkillData.filesBySkillId,
     nonOwnerChatRun,
     replaysToolHistory,
     ticketBoardEnabled,

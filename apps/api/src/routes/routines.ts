@@ -721,50 +721,26 @@ export function routinesRoutes(ctx: RouterContext) {
               target.routine.userId === actor.userId &&
               target.routine.spaceId === actor.spaceId,
           );
-          const armDailySchedule = async (tx: Prisma.TransactionClient | PrismaClient) => {
-            const r = target.routine;
-            const eligible =
-              manualStart && !r.active && r.crons.length > 0 && !isOneShotRoutineCrons(r.crons);
-            const nextAt = eligible
-              ? runBeforeEnd(nextRoutineDate(r.crons, r.timezone), r.endsAt)
-              : null;
-            if (!nextAt) return null;
-            const armed = await tx.routine.updateMany({
-              where: { id: r.id, active: false },
-              data: { active: true, nextRunAt: nextAt, resumeOnRestore: false },
-            });
-            return armed.count === 1 ? nextAt : null;
-          };
-          const finalizeRun = async (runId: string, armedNextRunAt: Date | null) => {
+          const finalizeRun = async (runId: string) => {
             if (manualStart) await queueDailyManualStart(runId, actor, target.routine.botId);
-            if (armedNextRunAt) {
-              await deps.jobs.enqueue(routineWakeupJob(target.routine.id, armedNextRunAt));
-              await deps.events.append({
-                spaceId: actor.spaceId,
-                threadId: target.threadId,
-                botId: target.routine.botId,
-                type: "routine.updated",
-                payload: { routineId: target.routine.id, active: true },
-              });
-            }
             await wakeRun(deps.jobs, runId);
           };
           const existing = await findExisting();
           if (existing) {
-            if (manualStart) await finalizeRun(existing.id, await armDailySchedule(deps.prisma));
+            if (manualStart) await finalizeRun(existing.id);
             return runResult(existing);
           }
           // Employees and manual daily starts never expand @skill bodies into persisted Task rows.
+          const restrictSkills = employee || context.enterprise.isEmployee;
           const prompt = manualStart
             ? "Lượt BẮT ĐẦU THỦ CÔNG: backend đã gửi yêu cầu đặt toàn bộ slot hợp lệ qua bridge, KHÔNG cần AI tạo job. Đọc htg_job_status, manual_plan và các job; điều phối job đã đặt ngay, không chờ 07:00 hay nghiệm thu preview cũ. Không tạo job ngoài batch, không đăng công khai trước giờ. Xử lý từng lỗi độc lập, không báo hoàn thành khi chưa có receipt tải không công khai đủ quota."
-            : employee || hasProtectedRoutineStep(target.routine.prompt)
+            : restrictSkills || hasProtectedRoutineStep(target.routine.prompt)
               ? target.routine.prompt
               : expandSkillReferencesInPrompt(
                   target.routine.prompt,
                   await agentSkills.listWithContent(actor),
                 );
           let run: { id: string; thread: { groupId: string | null } };
-          let armedNextRunAt: Date | null = null;
           try {
             // Task + run must commit together so a nonce collision cannot leave an orphan queued Task.
             run = await deps.prisma.$transaction(async (tx) => {
@@ -778,7 +754,6 @@ export function routinesRoutes(ctx: RouterContext) {
                 if (live.state !== "READY" && live.state !== "RETRY") {
                   throw new ClientError("CONFLICT", live.reason);
                 }
-                armedNextRunAt = await armDailySchedule(tx);
               }
               return createRoutineTestRun(tx, actor, target, prompt, nonce);
             });
@@ -787,7 +762,7 @@ export function routinesRoutes(ctx: RouterContext) {
             if (found) return runResult(found);
             throw error;
           }
-          await finalizeRun(run.id, armedNextRunAt);
+          await finalizeRun(run.id);
           return runResult(run);
         };
         return actor.spaceId !== context.actor.spaceId

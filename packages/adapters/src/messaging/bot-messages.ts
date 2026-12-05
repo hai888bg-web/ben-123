@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { BotMessageIntent, MessageBlock } from "@rakazo/contracts";
 import {
   BOT_MESSAGE_MAX_LENGTH,
@@ -24,6 +25,7 @@ import {
   withTransactionRetry,
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
+import { getHtgNativeScope, htgRead, htgScopeKey } from "../routines/htg-native-scope.js";
 import { runLeaseFor } from "../runs/assembly/run-messages.js";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
@@ -167,7 +169,86 @@ export async function messageBot(
   // recipient per run. The same DB nonce collapses even distinct model calls;
   // result/status/question messages and every other bot retain usual behavior.
   let coordinator = false;
+  let nativeDispatchKey: string | undefined;
+  let nativeRecoveryEligible = false;
   if (intent === "request") {
+    const jobIds = [...new Set(message.match(/\bhtg-[0-9a-f]{32}\b/g) ?? [])];
+    const scopeKey = htgScopeKey(run.userId, run.spaceId);
+    const native = await getHtgNativeScope(scopeKey).catch(() => null);
+    const senderRole = native?.bots[run.botId];
+    const targetRole = native?.bots[target.id];
+    if (senderRole && targetRole) {
+      if (senderRole !== "Sỹ" && targetRole !== "Sỹ") {
+        return {
+          ok: false as const,
+          error:
+            "HTG_COORDINATOR_REQUIRED: report the request to Sỹ; do not assign another specialist.",
+        };
+      }
+      if (senderRole === "Sỹ") {
+        if (jobIds.length !== 1) return { ok: false as const, error: "HTG_ONE_JOB_PER_REQUEST" };
+        let snap;
+        try {
+          snap = await htgRead("status", scopeKey + ".json", 512_000);
+        } catch {
+          return {
+            ok: false as const,
+            error: "HTG_STATUS_UNVERIFIED: read the live status before assigning work.",
+          };
+        }
+        if (
+          typeof snap?.worker_heartbeat !== "number" ||
+          Math.abs(Date.now() / 1000 - snap.worker_heartbeat) >= 90 ||
+          !Array.isArray(snap.jobs)
+        ) {
+          return {
+            ok: false as const,
+            error: "HTG_STATUS_STALE: do not assign work using memory.",
+          };
+        }
+        const job = snap.jobs.find((item: { id: string }) => item.id === jobIds[0]);
+        if (!job) {
+          return {
+            ok: false as const,
+            error: "HTG_JOB_NOT_ACTIVE: archived or missing; do not assign. Read htg_job_status.",
+          };
+        }
+        if (["ASSET_READY", "ANALYZING"].includes(job.state)) {
+          return {
+            ok: false as const,
+            error:
+              "HTG_ANALYSIS_PENDING: worker owns the current stage. Wait for WAITING_EDIT_PLAN and a committed analysis receipt; do not dispatch a specialist yet.",
+          };
+        }
+        const stageOwner = (
+          { RESEARCHING: "Trang", WAITING_EDIT_PLAN: "Huy", READY_FOR_PUBLISH: "Duy" } as Record<
+            string,
+            string
+          >
+        )[job.state];
+        if (stageOwner && targetRole !== stageOwner) {
+          return {
+            ok: false as const,
+            error: "HTG_STAGE_OWNER_MISMATCH: read the current job and report other needs to Sỹ.",
+          };
+        }
+        if (["PUBLISHED", "PREVIEW_READY", "MISSED", "FAILED"].includes(job.state)) {
+          return { ok: false as const, error: "HTG_JOB_SETTLED: no further work assignment." };
+        }
+        if (Number.isSafeInteger(job.job_revision) && job.job_revision > 0) {
+          nativeDispatchKey = `htg-dispatch:${scopeKey}:${job.id}:${target.id}:${job.job_revision}`;
+          // One bounded, same-revision recovery only if the required artifact
+          // is explicitly absent. Admission/render ownership remains unchanged.
+          nativeRecoveryEligible =
+            (job.state === "RESEARCHING" &&
+              job.has_candidate === false &&
+              job.has_package === false) ||
+            (job.state === "WAITING_EDIT_PLAN" &&
+              job.has_analysis === true &&
+              job.has_plan === false);
+        }
+      }
+    }
     try {
       const policy = JSON.parse(
         (
@@ -182,14 +263,36 @@ export async function messageBot(
         policy.botId === sender.id &&
         Array.isArray(policy.routineIds);
     } catch {
-      /* No exact operator policy: retain ordinary delivery semantics. */
+      /* No exact operator policy: fall back to HTG native scope check. */
+    }
+    if (!coordinator && sender.id === run.botId) {
+      try {
+        const scope = await getHtgNativeScope(htgScopeKey(run.userId, run.spaceId));
+        coordinator = scope.bots[run.botId] === "Sỹ";
+      } catch {
+        /* Not an enrolled HTG scope: retain ordinary delivery semantics. */
+      }
     }
   }
-  const deliveryKey = coordinator
-    ? `htg-dispatch:${run.id}:${target.id}`
-    : input.deliveryKey
-      ? `bot-message:${input.deliveryKey}`
-      : undefined;
+  let deliveryKey: string | undefined;
+  if (nativeDispatchKey) {
+    deliveryKey = nativeDispatchKey;
+  } else if (coordinator) {
+    const jobIds = [...new Set(message.match(/\bhtg-[0-9a-f]{32}\b/g) ?? [])].sort();
+    if (jobIds.length > 0) {
+      const jobKey =
+        jobIds.length === 1
+          ? jobIds[0]!
+          : createHash("sha256").update(jobIds.join(",")).digest("hex").slice(0, 16);
+      deliveryKey = `htg-dispatch:${run.id}:${target.id}:${jobKey}`;
+    } else if (input.deliveryKey) {
+      deliveryKey = `htg-dispatch:${run.id}:${target.id}:${input.deliveryKey}`;
+    } else {
+      deliveryKey = `htg-dispatch:${run.id}:${target.id}`;
+    }
+  } else {
+    deliveryKey = input.deliveryKey ? `bot-message:${input.deliveryKey}` : undefined;
+  }
   const replayed = () =>
     ({
       ok: true as const,
@@ -197,7 +300,7 @@ export async function messageBot(
       name: target.name,
       delivered: message,
       replayed: true as const,
-      note: `Already sent to ${target.name} in this turn; it was not sent again.`,
+      note: `Already assigned to ${target.name}; it was not sent again.`,
     }) as const;
 
   const wakePrompt = buildBotMessageWakePrompt({ from: sender, text: message, intent });
@@ -235,14 +338,7 @@ export async function messageBot(
         }
         // Claim the delivery key inside the transaction so a concurrent retry
         // either sees the winner or loses on the unique (threadId, clientNonce).
-        if (deliveryKey) {
-          const already = await tx.message.findUnique({
-            where: { threadId_clientNonce: { threadId: targetThreadId, clientNonce: deliveryKey } },
-            select: { id: true },
-          });
-          if (already) return { ok: true as const, replayed: true as const };
-        }
-
+        let effectiveDeliveryKey = deliveryKey;
         const senderStillRunning = await tx.run.findFirst({
           where: {
             id: run.id,
@@ -257,10 +353,45 @@ export async function messageBot(
                   ? "waiting_input"
                   : "running",
           },
-          select: { id: true },
+          select: { id: true, trigger: true },
         });
         if (!senderStillRunning)
           return { ok: false as const, error: "source run is no longer active" };
+
+        if (effectiveDeliveryKey) {
+          const already = await tx.message.findUnique({
+            where: {
+              threadId_clientNonce: { threadId: targetThreadId, clientNonce: effectiveDeliveryKey },
+            },
+            select: { id: true },
+          });
+          if (already) {
+            const userReassign = senderStillRunning.trigger === "user";
+            const allowReassign =
+              Boolean(nativeDispatchKey) &&
+              (userReassign || nativeRecoveryEligible) &&
+              !(await tx.run.findFirst({
+                where: {
+                  botId: target.id,
+                  spaceId: run.spaceId,
+                  status: { in: ["queued", "running", "waiting_input"] },
+                },
+                select: { id: true },
+              }));
+            if (!allowReassign) return { ok: true as const, replayed: true as const };
+            effectiveDeliveryKey = `${effectiveDeliveryKey}:${userReassign ? run.id : "recovery"}`;
+            const alreadyReassigned = await tx.message.findUnique({
+              where: {
+                threadId_clientNonce: {
+                  threadId: targetThreadId,
+                  clientNonce: effectiveDeliveryKey,
+                },
+              },
+              select: { id: true },
+            });
+            if (alreadyReassigned) return { ok: true as const, replayed: true as const };
+          }
+        }
 
         // Re-read the target inside the transaction: it can be archived between
         // resolving it above and committing here.
@@ -304,7 +435,7 @@ export async function messageBot(
             sourceContext?.fromBotId === target.id && intent !== "fyi"
               ? sourceContext.returnToMessageId
               : undefined,
-          clientNonce: deliveryKey,
+          clientNonce: effectiveDeliveryKey,
           markUnread: options?.forceUnread === true,
         });
         const task = await tx.task.create({

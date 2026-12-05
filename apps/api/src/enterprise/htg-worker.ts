@@ -958,7 +958,7 @@ export function mountHtgWorkerRoutes(app: Hono, deps: Deps) {
             provider: cfg.provider,
             voiceId: cfg.voiceId,
             speed: cfg.speed,
-            reason: verified.error || "VOICE_VERIFY_FAILED",
+            reason: verified.message || verified.code || "VOICE_VERIFY_FAILED",
           };
       voiceStatusCache.set(d.userId, {
         expiresAt: Date.now() + VOICE_STATUS_CACHE_TTL_MS,

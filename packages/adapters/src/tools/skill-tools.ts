@@ -240,6 +240,100 @@ export async function grantedAgentSkillRecords(
   );
 }
 
+const MAX_DIRECT_SKILL_FILE_BYTES = 24 * 1024;
+const MAX_DIRECT_SKILL_FILES_TOTAL_BYTES = 64 * 1024;
+
+function isDirectReferenceDocPath(filePath: string): boolean {
+  return (
+    /^(?:[^/]+\/)?(?:references|examples)\/.*\.(?:md|txt|json|ya?ml)$/i.test(filePath) ||
+    /\.md$/i.test(filePath)
+  );
+}
+
+export type SkillAttachedFiles = {
+  docs: Array<{ path: string; content: string }>;
+  otherPaths: string[];
+};
+
+export type BotGrantedSkillData = {
+  grantedSkillIds: Set<string>;
+  filesBySkillId: Map<string, SkillAttachedFiles>;
+};
+
+/**
+ * Loads `bot_skill_grants` for a bot AND fetches secondary reference docs (`references/*`,
+ * `examples/*`) for granted and invoked skills within a bounded byte budget so bots receive
+ * their skills and required reference docs directly without MCP.
+ */
+export async function loadBotGrantedSkillData(
+  prisma: PrismaClient,
+  owner: { spaceId: string; userId: string; botId: string },
+  records: ReadonlyArray<SkillRecord & { id: string }>,
+  invokedNames: readonly string[] = [],
+): Promise<BotGrantedSkillData> {
+  const stored = records.filter((skill) => !skill.id.startsWith(BUILTIN_SKILL_PREFIX));
+  if (stored.length === 0) {
+    return { grantedSkillIds: new Set(), filesBySkillId: new Map() };
+  }
+  const grants =
+    typeof prisma?.botSkillGrant?.findMany === "function"
+      ? await prisma.botSkillGrant.findMany({
+          where: {
+            spaceId: owner.spaceId,
+            botId: owner.botId,
+            skillId: { in: stored.map((skill) => skill.id) },
+          },
+          select: { skillId: true },
+        })
+      : [];
+  const grantedSkillIds = new Set(grants.map((grant) => grant.skillId));
+  const invokedLower = new Set(
+    invokedNames.map((name) => name.trim().toLowerCase()).filter(Boolean),
+  );
+  const invokedIds = stored
+    .filter((skill) => invokedLower.has(skill.name.trim().toLowerCase()))
+    .map((skill) => skill.id);
+  const targetIds = [...new Set([...invokedIds, ...grantedSkillIds])];
+  const filesBySkillId = new Map<string, SkillAttachedFiles>();
+  if (targetIds.length === 0 || typeof prisma?.agentSkill?.findMany !== "function") {
+    return { grantedSkillIds, filesBySkillId };
+  }
+
+  const rows = await prisma.agentSkill.findMany({
+    where: { id: { in: targetIds } },
+    select: { id: true, files: true },
+  });
+  const rawById = new Map(
+    rows.map((row) => [row.id, skillFiles((row as { files?: unknown }).files)] as const),
+  );
+  let remainingBytes = MAX_DIRECT_SKILL_FILES_TOTAL_BYTES;
+  for (const skillId of targetIds) {
+    const files = rawById.get(skillId);
+    if (!files) continue;
+    const entries = Object.entries(files).sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length === 0) continue;
+    const docs: Array<{ path: string; content: string }> = [];
+    const otherPaths: string[] = [];
+    for (const [filePath, content] of entries) {
+      const byteLength = Buffer.byteLength(content, "utf8");
+      if (
+        isDirectReferenceDocPath(filePath) &&
+        byteLength <= MAX_DIRECT_SKILL_FILE_BYTES &&
+        byteLength <= remainingBytes
+      ) {
+        docs.push({ path: filePath, content });
+        remainingBytes -= byteLength;
+      } else {
+        otherPaths.push(filePath);
+      }
+    }
+    if (docs.length > 0 || otherPaths.length > 0) {
+      filesBySkillId.set(skillId, { docs, otherPaths });
+    }
+  }
+  return { grantedSkillIds, filesBySkillId };
+}
+
 /**
  * Reads a skill for one bot. The bot must belong to the Space and the account, and a grant must
  * link this bot to this skill, so no bot reaches the Space's other skills or another Space's store.

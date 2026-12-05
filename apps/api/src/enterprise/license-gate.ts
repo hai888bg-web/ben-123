@@ -2,6 +2,7 @@ import type { EnterpriseRole, LicenseStatus } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import {
   LicenseInvalidError as DbLicenseInvalidError,
+  isOwnerRole,
   recordSecurityEvent,
   resolveAndEnforceLicense,
   runAsSystem,
@@ -52,6 +53,7 @@ export interface LicenseCheckInput {
 const EMPLOYEE_BLOCKED_RPC_PREFIXES = new Set<string>([
   "admin",
   "audit",
+  "availability",
   "deployment",
   "updater",
   "accessGrants",
@@ -128,6 +130,21 @@ export function isConfiguredAdminEmail(
   if (!email || !adminEmails?.length) return false;
   const normalized = email.trim().toLowerCase();
   return adminEmails.some((entry) => entry.trim().toLowerCase() === normalized);
+}
+
+async function isOrganizationOwner(
+  prisma: PrismaClient,
+  userId: string,
+  organizationId: string | undefined,
+): Promise<boolean> {
+  if (!organizationId || typeof prisma?.member?.findFirst !== "function") return false;
+  const member = await runAsSystem("verify organization owner role", () =>
+    prisma.member.findFirst({
+      where: { userId, organizationId },
+      select: { role: true },
+    }),
+  );
+  return Boolean(member && isOwnerRole(member.role));
 }
 
 async function isVerifiedAdminEmailUser(
@@ -354,6 +371,23 @@ export async function verifyEmployeeLicense(
 
   if (typeof prisma?.employeeLicense?.findFirst === "function") {
     if (input.organizationId) {
+      if (await isOrganizationOwner(prisma, input.userId, input.organizationId)) {
+        personalOrgCheck = await runAsSystem("check personal signup space org", () =>
+          isPersonalSignupOrgWithoutEnterprise(prisma, input.organizationId!),
+        );
+        if (!personalOrgCheck.isPersonal || personalOrgCheck.hasEnterpriseState) {
+          return {
+            role: "super_admin",
+            isAdmin: true,
+            isEmployee: false,
+            licenseId: null,
+            organizationId: input.organizationId,
+            licenseStatus: "active",
+            expiresAt: null,
+            maxDevices: null,
+          };
+        }
+      }
       try {
         license = await runAsSystem("resolve and enforce employee license", () =>
           resolveAndEnforceLicense(prisma, {
@@ -372,7 +406,7 @@ export async function verifyEmployeeLicense(
             throw new LicenseInvalidError(error.message);
           }
           // No license in `input.organizationId`; fall back if it is a personal signup Space.
-          personalOrgCheck = await runAsSystem("check personal signup space org", () =>
+          personalOrgCheck ??= await runAsSystem("check personal signup space org", () =>
             isPersonalSignupOrgWithoutEnterprise(prisma, input.organizationId!),
           );
           if (personalOrgCheck.isPersonal && !personalOrgCheck.hasEnterpriseState) {
@@ -381,6 +415,18 @@ export async function verifyEmployeeLicense(
               () => findFallbackEnterpriseLicense(prisma, input.userId, input.organizationId),
             );
             if (fallback) {
+              if (await isOrganizationOwner(prisma, input.userId, fallback.organizationId)) {
+                return {
+                  role: "super_admin",
+                  isAdmin: true,
+                  isEmployee: false,
+                  licenseId: null,
+                  organizationId: fallback.organizationId,
+                  licenseStatus: "active",
+                  expiresAt: null,
+                  maxDevices: null,
+                };
+              }
               try {
                 license = await runAsSystem("enforce fallback enterprise license", () =>
                   resolveAndEnforceLicense(prisma, {
@@ -419,6 +465,18 @@ export async function verifyEmployeeLicense(
         }),
       );
       if (candidate) {
+        if (await isOrganizationOwner(prisma, input.userId, candidate.organizationId)) {
+          return {
+            role: "super_admin",
+            isAdmin: true,
+            isEmployee: false,
+            licenseId: null,
+            organizationId: candidate.organizationId,
+            licenseStatus: "active",
+            expiresAt: null,
+            maxDevices: null,
+          };
+        }
         if (normalizeEnterpriseRole(candidate.systemRole) === "super_admin") {
           license = candidate;
         } else {
@@ -549,7 +607,13 @@ export async function isLicenseStillActive(
         ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      select: { systemRole: true, status: true, startsAt: true, expiresAt: true },
+      select: {
+        organizationId: true,
+        systemRole: true,
+        status: true,
+        startsAt: true,
+        expiresAt: true,
+      },
     }),
   );
 
@@ -564,6 +628,12 @@ export async function isLicenseStillActive(
     }
   }
 
+  if (
+    license?.organizationId &&
+    (await isOrganizationOwner(prisma, userId, license.organizationId))
+  ) {
+    return true;
+  }
   if (!license || normalizeEnterpriseRole(license.systemRole) === "super_admin") return true;
   if (normalizeLicenseStatus(license.status) !== "active") return false;
   if (license.startsAt && license.startsAt.getTime() > now.getTime()) return false;
@@ -656,11 +726,7 @@ export async function requireEnterpriseAdmin(
   ) {
     return;
   }
-  const ownerRoles = membership?.role
-    ?.split(",")
-    .map((part) => part.trim().toLowerCase())
-    .filter(Boolean);
-  if (!license && ownerRoles?.includes("owner")) {
+  if (membership && isOwnerRole(membership.role)) {
     return;
   }
 

@@ -11,13 +11,15 @@ import {
   redactSecrets,
   withoutLastToolStepNotes,
 } from "@rakazo/core";
-import { getLogger } from "@rakazo/logging";
+import { closeOpenWorkSessionForTask } from "@rakazo/db";
+import { bestEffort, getLogger } from "@rakazo/logging";
 import { resolveBotWorkspacePath } from "../../computers/screens/computer-support.js";
 import {
   answeredSteeringMessageIds,
   retainsConversationTurn,
 } from "../../memory/conversation-memory.js";
 import { returnBotMessageOutcome } from "../../messaging/bot-messages.js";
+import { armDailyScheduleAfterCycle1 } from "../../routines/htg-daily-schedule.js";
 import { clearRoutineBackoff } from "../../routines/routine-backoff.js";
 import { deleteSpentRoutine } from "../../routines/routine-end.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
@@ -158,6 +160,16 @@ export async function completeRun(ctx: RunContext) {
   });
   if (!completed) return;
   ctx.stopHeartbeatAfterCompletion();
+  if (!completed.continuationRunId) {
+    await bestEffort(
+      "close work session on run complete",
+      closeOpenWorkSessionForTask(deps.prisma, {
+        botId: bot.id,
+        taskId: run.taskId,
+        reason: "task_completed",
+      }),
+    );
+  }
   if (run.trigger === "routine" && run.routineId) {
     await clearRoutineBackoff(deps, { routineId: run.routineId, userId: run.userId });
     await deleteSpentRoutine(deps, {
@@ -165,6 +177,15 @@ export async function completeRun(ctx: RunContext) {
       routineId: run.routineId,
       userId: run.userId,
     });
+  }
+  if (run.trigger === "routine" || run.trigger === "bot_message") {
+    await bestEffort(
+      "arm daily schedule after cycle 1",
+      armDailyScheduleAfterCycle1(
+        { prisma: deps.prisma, jobs: deps.jobs, events: deps.events },
+        { spaceId: run.spaceId, userId: run.userId },
+      ),
+    );
   }
   const { screenRelease } = ctx.state.computerUse;
   if (screenRelease) screenRelease.keepWarm = true;

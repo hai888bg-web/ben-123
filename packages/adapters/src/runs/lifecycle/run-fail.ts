@@ -15,8 +15,12 @@ import {
   redactSecrets,
   userRunError,
 } from "@rakazo/core";
-import { isDatabaseUnavailable, retryWhileDatabaseUnavailable } from "@rakazo/db";
-import { getLogger } from "@rakazo/logging";
+import {
+  closeOpenWorkSessionForTask,
+  isDatabaseUnavailable,
+  retryWhileDatabaseUnavailable,
+} from "@rakazo/db";
+import { bestEffort, getLogger } from "@rakazo/logging";
 import { sanitizedError } from "@rakazo/logging/monitoring";
 import { returnBotMessageOutcome } from "../../messaging/bot-messages.js";
 import {
@@ -176,6 +180,16 @@ export async function failRun(
     ...(partialReply.length > 0 ? { partialReply } : {}),
   });
   if (!failed) return;
+  if (!failed.continuationRunId) {
+    await bestEffort(
+      "close work session on run fail",
+      closeOpenWorkSessionForTask(deps.prisma, {
+        botId: bot.id,
+        taskId: run.taskId,
+        reason: "rotated",
+      }),
+    );
+  }
   if (
     (computerFailed && !(error instanceof SandboxProviderAccountError)) ||
     error instanceof TransientModelError ||

@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { BOT_MESSAGE_MAX_HOPS } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { RunHistoryWriteError } from "@rakazo/db";
@@ -1038,5 +1042,189 @@ describe("waiting on the user", () => {
     await reportBotMessageWait(harness.deps, delegated, sender, "Which city?", "attempt-2");
 
     expect(harness.tx.run.create).not.toHaveBeenCalled();
+  });
+
+  it("assigns per-job deterministic deliveryKey for HTG coordinator Sỹ without collapsing distinct jobs in one run", async () => {
+    const tempBridge = await mkdtemp(path.join(os.tmpdir(), "htg-msg-dedup-"));
+    try {
+      vi.stubEnv("HTG_BRIDGE_ROOT", tempBridge);
+      vi.stubEnv("PRIVATE_SKILLS_DIR", path.join(tempBridge, "empty-private-skills"));
+      await mkdir(path.join(tempBridge, "scopes"), { recursive: true, mode: 0o700 });
+      const scope = createHash("sha256").update(`${run.userId}|${run.spaceId}`).digest("hex");
+      await writeFile(
+        path.join(tempBridge, "scopes", `${scope}.json`),
+        JSON.stringify({
+          version: 1,
+          userId: run.userId,
+          spaceId: run.spaceId,
+          bots: { [run.botId]: "Sỹ", "bot-target": "Trang", "b-3": "Huy", "b-4": "Duy" },
+        }),
+        { mode: 0o600 },
+      );
+
+      const harness = deps();
+      const jobA = `htg-${"a".repeat(32)}`;
+      const jobB = `htg-${"b".repeat(32)}`;
+      const sySender = { id: run.botId, name: "Sỹ" };
+      await mkdir(path.join(tempBridge, "status"), { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(tempBridge, "status", `${scope}.json`),
+        JSON.stringify({
+          worker_heartbeat: Date.now() / 1000,
+          jobs: [
+            { id: jobA, state: "RESEARCHING", job_revision: 10 },
+            { id: jobB, state: "RESEARCHING", job_revision: 11 },
+          ],
+        }),
+        { mode: 0o600 },
+      );
+
+      const sentA = await messageBot(harness.deps, run, sySender, {
+        bot_id: "bot-target",
+        message: `Dispatch ${jobA} to Trang`,
+      });
+      const sentB = await messageBot(harness.deps, run, sySender, {
+        bot_id: "bot-target",
+        message: `Dispatch ${jobB} to Trang`,
+      });
+      expect(sentA.ok).toBe(true);
+      expect(sentB.ok).toBe(true);
+      const nonces = harness.tx.message.create.mock.calls
+        .map(([call]) => (call as { data: { clientNonce?: string } }).data.clientNonce)
+        .filter(Boolean);
+      expect(nonces).toEqual([
+        `htg-dispatch:${scope}:${jobA}:bot-target:10`,
+        `htg-dispatch:${scope}:${jobB}:bot-target:11`,
+      ]);
+
+      // A new run for the same job revision also hits dedup.
+      const dupHarness = deps({ alreadyDelivered: { id: "msg-dup" } });
+      const replayedA = await messageBot(dupHarness.deps, { ...run, id: "another-run" }, sySender, {
+        bot_id: "bot-target",
+        message: `Duplicate ${jobA}`,
+      });
+      expect(replayedA).toMatchObject({ ok: true, replayed: true });
+      expect(dupHarness.tx.run.create).not.toHaveBeenCalled();
+      const missingId = await messageBot(harness.deps, run, sySender, {
+        bot_id: "bot-target",
+        message: "Assign a job without an id",
+      });
+      expect(missingId).toMatchObject({ ok: false, error: "HTG_ONE_JOB_PER_REQUEST" });
+      const specialist = await messageBot(
+        harness.deps,
+        { ...run, botId: "b-3" },
+        { id: "b-3", name: "Huy" },
+        { bot_id: "bot-target", message: "Do the next step" },
+      );
+      expect(specialist).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("HTG_COORDINATOR_REQUIRED"),
+      });
+      await writeFile(
+        path.join(tempBridge, "status", `${scope}.json`),
+        JSON.stringify({
+          worker_heartbeat: Date.now() / 1000,
+          jobs: [{ id: jobA, state: "ANALYZING", job_revision: 12 }],
+        }),
+        { mode: 0o600 },
+      );
+      const premature = await messageBot(harness.deps, run, sySender, {
+        bot_id: "bot-target",
+        message: `Dispatch ${jobA} before analysis is ready`,
+      });
+      expect(premature).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("HTG_ANALYSIS_PENDING"),
+      });
+      const archived = await messageBot(harness.deps, run, sySender, {
+        bot_id: "bot-target",
+        message: `Dispatch htg-${"c".repeat(32)}`,
+      });
+      expect(archived).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("HTG_JOB_NOT_ACTIVE"),
+      });
+
+      // User-triggered Sỹ run can reassign when an earlier specialist run ended,
+      // while routine runs and active specialist runs remain deduplicated.
+      await writeFile(
+        path.join(tempBridge, "status", `${scope}.json`),
+        JSON.stringify({
+          worker_heartbeat: Date.now() / 1000,
+          jobs: [
+            { id: jobA, state: "RESEARCHING", job_revision: 10 },
+            { id: jobB, state: "RESEARCHING", job_revision: 11 },
+          ],
+        }),
+        { mode: 0o600 },
+      );
+      const userHarness = deps({ alreadyDelivered: { id: "msg-dup" } });
+      (userHarness.tx.message.findUnique as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({ id: "msg-dup" })
+        .mockResolvedValueOnce(null);
+      (userHarness.tx.run.findFirst as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({ id: "another-run", trigger: "user" })
+        .mockResolvedValueOnce(null);
+      const reassigned = await messageBot(
+        userHarness.deps,
+        { ...run, id: "user-reassign-run" },
+        sySender,
+        { bot_id: "bot-target", message: `Reassign ${jobA} after fix` },
+      );
+      expect(reassigned).toMatchObject({ ok: true });
+      expect((reassigned as { replayed?: boolean }).replayed).toBeUndefined();
+      expect(userHarness.tx.run.create).toHaveBeenCalledTimes(1);
+
+      // Routine Sỹ may recover once on the same revision only when the real
+      // required artifact is absent and the specialist has no active run.
+      await writeFile(
+        path.join(tempBridge, "status", `${scope}.json`),
+        JSON.stringify({
+          worker_heartbeat: Date.now() / 1000,
+          jobs: [
+            {
+              id: jobA,
+              state: "RESEARCHING",
+              job_revision: 10,
+              has_candidate: false,
+              has_package: false,
+            },
+          ],
+        }),
+        { mode: 0o600 },
+      );
+      const recovery = deps({ alreadyDelivered: { id: "msg-dup" } });
+      (recovery.tx.message.findUnique as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({ id: "msg-dup" })
+        .mockResolvedValueOnce(null);
+      (recovery.tx.run.findFirst as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({ id: "routine-run", trigger: "bot_message" })
+        .mockResolvedValueOnce(null);
+      expect(
+        await messageBot(recovery.deps, { ...run, id: "routine-run" }, sySender, {
+          bot_id: "bot-target",
+          message: `Recover ${jobA}`,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        recovery.tx.message.create.mock.calls.map(
+          ([arg]) => (arg as { data: { clientNonce?: string } }).data.clientNonce,
+        ),
+      ).toContain(`htg-dispatch:${scope}:${jobA}:bot-target:10:recovery`);
+      const exhausted = deps({ alreadyDelivered: { id: "msg-dup" } });
+      (exhausted.tx.run.findFirst as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({ id: "routine-run-2", trigger: "bot_message" })
+        .mockResolvedValueOnce(null);
+      expect(
+        await messageBot(exhausted.deps, { ...run, id: "routine-run-2" }, sySender, {
+          bot_id: "bot-target",
+          message: `Recover ${jobA} again`,
+        }),
+      ).toMatchObject({ ok: true, replayed: true });
+      expect(exhausted.tx.run.create).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(tempBridge, { recursive: true, force: true });
+    }
   });
 });

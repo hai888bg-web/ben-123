@@ -53,9 +53,38 @@ describe("enterprise oRPC routes & middleware wiring", () => {
       expiresAt: null,
       lastHeartbeatAt: now,
     });
+    const agentSkillCreate = vi.fn();
+    const botCreate = vi.fn();
     const prisma = {
       space: {
         findUnique: vi.fn().mockResolvedValue({ organizationId: "org-1" }),
+      },
+      agentImport: {
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
+      agentSkill: {
+        create: agentSkillCreate,
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      bot: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "bot-1",
+          name: "Admin Bot",
+          description: "Protected",
+          instructions: "Secret admin instructions",
+          notifyOnFinish: true,
+          dailyCheckIns: false,
+          color: "blue",
+          avatarSet: "organic",
+          avatarSetPinned: false,
+          computer: null,
+          modelProvider: null,
+          modelId: null,
+          thinkingLevel: null,
+          disabledBuiltinTools: [],
+          replyMode: "auto",
+        }),
+        create: botCreate,
       },
       employeeLicense: {
         findFirst: vi.fn().mockResolvedValue({
@@ -118,6 +147,47 @@ describe("enterprise oRPC routes & middleware wiring", () => {
       kind: "FORBIDDEN",
       code: ENTERPRISE_ERROR_CODES.RESTRICTED_FOR_EMPLOYEE,
     });
+
+    await expect(client.availability.items()).rejects.toMatchObject({
+      kind: "FORBIDDEN",
+      code: ENTERPRISE_ERROR_CODES.RESTRICTED_FOR_EMPLOYEE,
+    });
+
+    await expect(
+      client.bots.importCreate({
+        name: "Imported",
+        description: "Desc",
+        files: [{ path: "AGENTS.md", content: "# Imported" }],
+        selection: {
+          instructions: [],
+          memory: [],
+          skills: ["skill-1"],
+          mcpServers: [],
+          routines: [],
+          apiKeys: [],
+          model: false,
+        },
+        includeSecrets: false,
+        skillFiles: {},
+      }),
+    ).rejects.toMatchObject({
+      kind: "FORBIDDEN",
+      code: ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+    });
+    await expect(
+      client.bots.createFromTemplate({ templateId: "morning-briefing", version: 1 }),
+    ).rejects.toMatchObject({
+      kind: "FORBIDDEN",
+      code: ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+    });
+    expect(agentSkillCreate).not.toHaveBeenCalled();
+
+    await expect(client.bots.duplicate({ botId: "bot-1" })).rejects.toMatchObject({
+      kind: "FORBIDDEN",
+      code: ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+    });
+    expect(botCreate).not.toHaveBeenCalled();
+
     await expect(client.admin.employees.delete({ userId: "emp-2" })).rejects.toMatchObject({
       kind: "FORBIDDEN",
       code: ENTERPRISE_ERROR_CODES.RESTRICTED_FOR_EMPLOYEE,

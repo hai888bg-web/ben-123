@@ -73,6 +73,17 @@ function harness(
 }
 
 describe("group handoff ownership", () => {
+  it("keeps the HTG operations journal passive and creates no handoff run", async () => {
+    const { deps, tx, messageCreate, runCreate } = harness([]);
+    const existing = await tx.chatGroup.findFirst();
+    tx.chatGroup.findFirst.mockResolvedValueOnce({ ...existing, name: "HT-Group • Nhật ký vận hành" });
+    await expect(handoffToGroupBot(deps as never, run, "group-1", {
+      bot_id: "bot-b", message: "Assign next stage",
+    })).resolves.toMatchObject({ error: expect.stringContaining("HTG_COORDINATOR_REQUIRED") });
+    expect(messageCreate).not.toHaveBeenCalled();
+    expect(runCreate).not.toHaveBeenCalled();
+  });
+
   it("marks a new ownership transfer as a follow-up with a chain hop", async () => {
     const { deps, messageCreate, runCreate } = harness([{ kind: "text", text: "user request" }]);
 

@@ -1,7 +1,7 @@
 import { skillFiles } from "@rakazo/adapters";
 import type { Actor, BotAvatarSet } from "@rakazo/contracts";
 import { isBotAvatarValue, isEmptyBotMemory } from "@rakazo/contracts";
-import { ClientError } from "@rakazo/core";
+import { ClientError, isHtgDailyRoutineName } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { isConfiguredAdminEmail } from "./license-gate.js";
@@ -140,23 +140,15 @@ export function isDailyCron(crons: string | undefined): boolean {
   );
 }
 
-/** Chọn cặp routine production (lịch hằng ngày 06:00/07:00) và preview từ danh sách routine Sỹ. */
+/** Chọn routine production (lịch hằng ngày 06:00/07:00) và preview (tùy chọn) từ danh sách routine Sỹ. */
 export function resolveProductionAndPreviewRoutines<
   T extends { name: string; crons: readonly string[] },
->(routines: readonly T[]): { production: T; preview: T } {
-  if (routines.length < 2) {
-    throw new ClientError(
-      "CONFLICT",
-      "Catalog HT-GROUP cần hai routine Sỹ phân biệt (preview/production).",
-    );
+>(routines: readonly T[]): { production: T; preview: T | null } {
+  if (routines.length === 0) {
+    throw new ClientError("CONFLICT", "Catalog HT-GROUP cần ít nhất một routine Sỹ (production).");
   }
   const production =
-    routines.find(
-      (r) =>
-        r.name === "HT-GROUP — QUY TRÌNH HẰNG NGÀY" ||
-        r.name.startsWith("HT-GROUP — QUÉT YOUTUBE ") ||
-        /HẰNG NGÀY|QUÉT YOUTUBE/i.test(r.name),
-    ) ??
+    routines.find((r) => isHtgDailyRoutineName(r.name) || /HẰNG NGÀY|QUÉT YOUTUBE/i.test(r.name)) ??
     routines.find((r) => r.crons.some((c) => cronHour(c) === 6 || cronHour(c) === 7)) ??
     routines.find((r) => r.crons.some((c) => isDailyCron(c))) ??
     routines[0]!;
@@ -164,9 +156,9 @@ export function resolveProductionAndPreviewRoutines<
   const preview =
     routines.find((r) => r !== production && /KIỂM THỬ|PREVIEW|DIRECT/i.test(r.name)) ??
     routines.find((r) => r !== production) ??
-    routines[0]!;
+    null;
 
-  if (production.name === preview.name) {
+  if (preview && production.name === preview.name) {
     throw new ClientError(
       "CONFLICT",
       "Catalog HT-GROUP cần hai routine Sỹ phân biệt (preview/production).",

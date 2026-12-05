@@ -14,12 +14,13 @@ import {
 import type { Prisma, PrismaClient, ThreadEvents } from "@rakazo/db";
 import {
   appendEventInTransaction,
+  closeOpenWorkSessionForTask,
   expireStuckRun,
   runHoldsOwnSecrets,
   THREAD_LOCK_TRANSACTION_OPTIONS,
   withTransactionRetry,
 } from "@rakazo/db";
-import { getLogger } from "@rakazo/logging";
+import { bestEffort, getLogger } from "@rakazo/logging";
 import { ExpoPushProvider } from "../../notifications/expo-push.js";
 import { notificationIdentity } from "../../notifications/notification-identity.js";
 import { wakeRun } from "../wakeups/wake-run.js";
@@ -378,6 +379,16 @@ async function expireOne(
     ),
   );
   if (!expired) return;
+  if (!expired.continuationRunId) {
+    await bestEffort(
+      "close work session on stuck expire",
+      closeOpenWorkSessionForTask(deps.prisma, {
+        botId: run.botId,
+        taskId: run.taskId,
+        reason: "rotated",
+      }),
+    );
+  }
   await deps.events?.notify(run.threadId, expired.seq);
   await deps.events?.publishSpaceChange?.(run.spaceId, "runs");
   if (expired.continuationRunId) await wakeRun(deps.jobs, expired.continuationRunId);

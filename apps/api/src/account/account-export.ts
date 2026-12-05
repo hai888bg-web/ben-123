@@ -17,6 +17,7 @@ import {
 import type { AccountExportSource, PrismaClient } from "@rakazo/db";
 import {
   accountDeactivated,
+  isOwnerRole,
   parseComputerMode,
   readAccountExport,
   runAsSystem,
@@ -302,8 +303,17 @@ export async function checkEnterpriseExportImportAccess(
     const license = await prisma.employeeLicense.findFirst({
       where: { userId },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      select: { systemRole: true, status: true, expiresAt: true },
+      select: { organizationId: true, systemRole: true, status: true, expiresAt: true },
     });
+    if (license && typeof prisma.member?.findFirst === "function") {
+      const member = await prisma.member.findFirst({
+        where: { userId, organizationId: license.organizationId },
+        select: { role: true },
+      });
+      if (member && isOwnerRole(member.role)) {
+        return null;
+      }
+    }
     if (!license) {
       if (prisma.member?.findFirst) {
         const enterpriseMember = await prisma.member.findFirst({

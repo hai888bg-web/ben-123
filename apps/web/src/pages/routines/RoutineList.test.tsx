@@ -334,3 +334,77 @@ it("queries dailyStatus, sends htg-daily nonce, and refreshes thread on employee
     queryClient.clear();
   }
 });
+
+it("recognizes Điều phối sản xuất hằng ngày 06:00 as the daily workflow on admin edition", async () => {
+  editionState.employee = false;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const dailyStatusQueryFn = vi.fn(async () => ({
+    state: "READY",
+    total: 1,
+    completed: 0,
+    active: 0,
+    blocked: 0,
+    reason: "Sẵn sàng chạy 1 video",
+  }));
+  const queries = {
+    routines: {
+      list: { queryKey: ({ input }: { input: { botId: string } }) => ["routines", input.botId] },
+      dailyStatus: {
+        queryKey: ({ input }: { input: { routineId: string } }) => ["dailyStatus", input.routineId],
+        queryOptions: ({ input, enabled }: { input: { routineId: string }; enabled: boolean }) => ({
+          queryKey: ["dailyStatus", input.routineId],
+          queryFn: dailyStatusQueryFn,
+          enabled,
+        }),
+      },
+    },
+  };
+  const daily = {
+    ...routine(1),
+    id: "daily-admin-1",
+    botId: "bot-sy",
+    name: "HT-GROUP — Điều phối sản xuất hằng ngày 06:00",
+    active: false,
+  };
+  let latestProps: ComponentProps<typeof RoutineList> | undefined;
+  function Harness() {
+    const props = useRoutineList({
+      rpc: { routines: { testRun: vi.fn(), update: vi.fn() } } as never,
+      queries: queries as never,
+      thread: {
+        snapshot: null,
+        routinesBotId: "bot-sy",
+        routines: [daily],
+        setRoutines: vi.fn(),
+      } as never,
+      active: { id: "bot-sy", name: "Sỹ" } as never,
+      inGroup: false,
+      activeBotId: { current: "bot-sy" },
+      refreshThread: vi.fn(async () => ({}) as never),
+      startRoutine: vi.fn(),
+      stopRun: vi.fn(async () => undefined),
+      setSendError: vi.fn(),
+    });
+    latestProps = { ...props, preview: true };
+    return <RoutineList {...latestProps} />;
+  }
+  try {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <QueryUserProvider value="admin-1">
+            <Harness />
+          </QueryUserProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(dailyStatusQueryFn).toHaveBeenCalled();
+      expect(latestProps?.adminDaily?.routineId).toBe("daily-admin-1");
+      expect(latestProps?.adminDaily?.dailyControl?.disabled).toBe(false);
+    });
+    expect(latestProps?.adminDaily?.employeeStartOnly).toBe(false);
+  } finally {
+    queryClient.clear();
+  }
+});

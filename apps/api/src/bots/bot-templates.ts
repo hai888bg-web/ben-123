@@ -12,12 +12,14 @@ import {
   BOT_TEMPLATE_CHANGED,
   BOT_TEMPLATE_IMPORT_KEY_PREFIX,
   CreateRoutineInput,
+  ENTERPRISE_ERROR_CODES,
 } from "@rakazo/contracts";
 import {
   appConnectCard,
   BOT_TEMPLATES,
   botTemplateApps,
   buildSkillMd,
+  ClientError,
   findBotTemplate,
   renameRoutineSkillMentions,
   renameSkillMd,
@@ -137,9 +139,17 @@ export async function createBotFromTemplate<PreparedKey>(
   actor: Actor,
   input: { templateId: string; version: number; name?: string },
   signal?: AbortSignal,
+  options?: { disallowSkills?: boolean },
 ) {
   const template = findBotTemplate(input.templateId);
   if (!template) throw new ORPCError("NOT_FOUND", { message: "No template has that id." });
+  if (options?.disallowSkills && template.skills.length > 0) {
+    throw new ClientError(
+      "FORBIDDEN",
+      "Employees cannot create bots from templates that include agent skills.",
+      ENTERPRISE_ERROR_CODES.ROLE_FORBIDDEN,
+    );
+  }
   // Skills the plan reuses instead of adding, checked again when the bot is written.
   let reusedRows: { id: string; name: string; content: string }[] = [];
   const request: Parameters<typeof writeImportedBot>[2] = {
@@ -151,7 +161,7 @@ export async function createBotFromTemplate<PreparedKey>(
     selection: {
       instructions: ["instructions"],
       memory: [],
-      skills: template.skills.map((skill) => skill.name),
+      skills: options?.disallowSkills ? [] : template.skills.map((skill) => skill.name),
       model: false,
       mcpServers: [],
       routines: template.routines.map((_, index) => `routine-${index}`),
@@ -167,6 +177,11 @@ export async function createBotFromTemplate<PreparedKey>(
       }
       request.cards = templateAppCards(template, template.apps.length ? await appCatalog() : []);
       const built = templatePlan(template, await savedTimeZone(services.prisma, actor));
+      if (options?.disallowSkills) {
+        built.plan.skills = [];
+        request.selection.skills = [];
+        return built;
+      }
       // A skill an earlier copy of this bot added, still unchanged (perhaps renamed on a clash),
       // is reused rather than added again; the routines' mentions are pointed at it.
       const kept = await services.prisma.agentSkill.findMany({

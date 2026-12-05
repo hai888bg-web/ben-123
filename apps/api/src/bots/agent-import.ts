@@ -392,19 +392,21 @@ export async function createImportedBot<PreparedKey>(
   actor: Actor,
   input: AgentImportCreateInput,
   signal?: AbortSignal,
+  options?: { disallowSkills?: boolean },
 ): Promise<Bot> {
   const { importKey, ...request } = input;
-  const written = await writeImportedBot(
+  const { bot } = await writeImportedBot(
     services,
     actor,
     {
       ...input,
+      ...(options?.disallowSkills ? { selection: { ...input.selection, skills: [] } } : {}),
       digest: requestDigest(request),
       build: () => buildPlan(services as AgentImportServices, actor, input),
     },
     signal,
   );
-  return written.bot;
+  return bot;
 }
 
 /**
@@ -416,6 +418,7 @@ export async function createImportedBots<PreparedKey>(
   actor: Actor,
   input: AgentImportManyInput,
   signal?: AbortSignal,
+  options?: { disallowSkills?: boolean },
 ): Promise<({ bot: Bot } | { error: string; data?: Record<string, unknown> })[]> {
   const results: ({ bot: Bot } | { error: string; data?: Record<string, unknown> })[] = [];
   for (const { importKey, files } of input.agents) {
@@ -423,9 +426,14 @@ export async function createImportedBots<PreparedKey>(
     try {
       const request = { files, includeSecrets: false, skillFiles: {} };
       const built = await buildPlan(services as AgentImportServices, actor, request);
-      const { plan } = built;
-      const name = AgentImportCreateInput.shape.name.safeParse(plan.suggestedName);
+      const name = AgentImportCreateInput.shape.name.safeParse(built.plan.suggestedName);
       if (!name.success) throw refused("BAD_REQUEST", "name_required", "This bot has no name.");
+      const selection = agentImportSelection(built.plan, {
+        unchecked: new Set(agentImportUncheckedByDefault(built.plan)),
+        destinations: {},
+        modelUsable: built.plan.model?.status === "ready",
+      });
+      if (options?.disallowSkills) selection.skills = [];
       const written = await writeImportedBot(
         services,
         actor,
@@ -434,13 +442,9 @@ export async function createImportedBots<PreparedKey>(
           // The suggested name changes once this bot takes it, so a retry is known by its files.
           digest: requestDigest({ files }),
           name: name.data,
-          description: plan.suggestedDescription.trim().slice(0, BOT_DESCRIPTION_MAX_LENGTH),
+          description: built.plan.suggestedDescription.trim().slice(0, BOT_DESCRIPTION_MAX_LENGTH),
           computerMode: "team",
-          selection: agentImportSelection(plan, {
-            unchecked: new Set(agentImportUncheckedByDefault(plan)),
-            destinations: {},
-            modelUsable: plan.model?.status === "ready",
-          }),
+          selection,
           build: async () => built,
         },
         signal,
@@ -448,9 +452,8 @@ export async function createImportedBots<PreparedKey>(
       results.push({ bot: written.bot });
     } catch (error) {
       // This module refuses with 4xx ORPCErrors; anything else is a server fault.
-      const refusal =
-        error instanceof ClientError || (error instanceof ORPCError && error.status < 500);
-      if (!refusal) throw error;
+      if (!(error instanceof ClientError || (error instanceof ORPCError && error.status < 500)))
+        throw error;
       const data = error instanceof ORPCError && isRecord(error.data) ? error.data : undefined;
       results.push({ error: error.message, ...(data ? { data } : {}) });
     }
@@ -951,7 +954,8 @@ export function requestDigest(request: unknown): string {
 
 /** The provider's own error text is never passed on: it can echo details of the request. */
 function keyCheckFailure(error: unknown, providerName: string) {
-  if (signalAborted(error)) return error;
+  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))
+    return error;
   const message = error instanceof Error ? error.message.toLowerCase() : "";
   const reason: AgentImportErrorReason = message.includes("rejected")
     ? "key_rejected"
@@ -964,10 +968,6 @@ function keyCheckFailure(error: unknown, providerName: string) {
   });
 }
 
-function signalAborted(error: unknown): boolean {
-  return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
-}
-
 function refused(
   code: "BAD_REQUEST" | "CONFLICT" | "NOT_FOUND" | "PRECONDITION_FAILED",
   reason: AgentImportErrorReason,
@@ -976,19 +976,17 @@ function refused(
   return new ORPCError(code, { message, data: { reason } });
 }
 
-function conflict(message: string) {
-  return (error: unknown): never => {
+const conflict =
+  (message: string) =>
+  (error: unknown): never => {
     if (isUniqueViolation(error)) throw refused("CONFLICT", "name_just_taken", message);
     throw error;
   };
-}
 
 function freeSlug(slug: string, used: Set<string>): string {
   let candidate = slug;
-  for (let n = 2; used.has(candidate); n += 1) {
-    const tail = `-${n}`;
-    candidate = `${slug.slice(0, 64 - tail.length)}${tail}`;
-  }
+  for (let n = 2; used.has(candidate); n += 1)
+    candidate = `${slug.slice(0, 64 - String(n).length - 1)}-${n}`;
   used.add(candidate);
   return candidate;
 }

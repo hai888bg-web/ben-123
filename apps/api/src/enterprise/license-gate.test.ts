@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@rakazo/db";
 import { installSecurityEventStore } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isEmployeeActor } from "../threads/thread-target.js";
 import {
   DeviceLimitExceededError,
   EmployeeRestrictedRouteError,
@@ -581,7 +582,7 @@ describe("assertEmployeeRouteAllowed & requireEnterpriseAdmin", () => {
     );
   });
 
-  it("allows an organization owner without a restricting employeeLicense and keeps non-owners blocked", async () => {
+  it("allows an organization owner even with a stale employeeLicense while keeping non-owners blocked", async () => {
     const prisma = {
       user: { findUnique: vi.fn().mockResolvedValue(null) },
       employeeLicense: {
@@ -604,11 +605,41 @@ describe("assertEmployeeRouteAllowed & requireEnterpriseAdmin", () => {
       requireEnterpriseAdmin(prisma, { userId: "owner-1", organizationId: "org-1" }),
     ).resolves.toBeUndefined();
     await expect(
-      requireEnterpriseAdmin(prisma, { userId: "owner-demoted", organizationId: "org-1" }),
-    ).rejects.toThrow(EnterpriseAdminRequiredError);
+      requireEnterpriseAdmin(prisma, { userId: "owner-with-stale-row", organizationId: "org-1" }),
+    ).resolves.toBeUndefined();
     await expect(
       requireEnterpriseAdmin(prisma, { userId: "member-1", organizationId: "org-1" }),
     ).rejects.toThrow(EnterpriseAdminRequiredError);
+  });
+
+  it("never classifies an organization owner as an employee even when a stale EMPLOYEE license exists", async () => {
+    const prisma = {
+      space: { findUnique: vi.fn().mockResolvedValue({ organizationId: "org-1" }) },
+      organization: { findUnique: vi.fn().mockResolvedValue({ slug: "ht-group" }) },
+      member: { findFirst: vi.fn().mockResolvedValue({ role: "owner" }) },
+      employeeLicense: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: "lic-stale",
+          organizationId: "org-1",
+          systemRole: "EMPLOYEE",
+          status: "ACTIVE",
+          startsAt: null,
+          expiresAt: null,
+          maxDevices: 1,
+          note: null,
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    await expect(
+      verifyEmployeeLicense(prisma, { userId: "owner-1", organizationId: "org-1", now: NOW }),
+    ).resolves.toMatchObject({ role: "super_admin", isAdmin: true, isEmployee: false });
+    await expect(isEmployeeActor(prisma, { userId: "owner-1", spaceId: "space-1" })).resolves.toBe(
+      false,
+    );
+    await expect(
+      isLicenseStillActive(prisma, "owner-1", { organizationId: "org-1", now: NOW }),
+    ).resolves.toBe(true);
   });
 
   it("handles partial Prisma mocks gracefully while keeping requireEnterpriseAdmin fail-closed", async () => {

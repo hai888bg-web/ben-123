@@ -13,7 +13,7 @@ import {
   readPrivateSkillSelection,
 } from "@rakazo/core/node/private-skill-bundle";
 import type { PrismaClient } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import { isOwnerRole, runAsSystem } from "@rakazo/db";
 import { htgEnrolledRoutine } from "./htg-native-scope.js";
 
 export {
@@ -90,20 +90,46 @@ async function employeeLicense(db: PrismaClient, scope: Scope): Promise<License 
       startsAt: true,
       expiresAt: true,
     } as const;
+    const adminEmails = (process.env.RAKAZO_ADMIN_EMAILS ?? "")
+      .split(/[\s,]+/)
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+    if (adminEmails.length > 0 && typeof db.user?.findUnique === "function") {
+      const user = await db.user.findUnique({
+        where: { id: scope.userId },
+        select: { email: true, emailVerified: true },
+      });
+      if (user?.emailVerified && adminEmails.includes(user.email.trim().toLowerCase())) {
+        return null;
+      }
+    }
+    const isOwner = async (organizationId: string): Promise<boolean> => {
+      if (typeof db.member?.findFirst !== "function") return false;
+      const member = await db.member.findFirst({
+        where: { userId: scope.userId, organizationId },
+        select: { role: true },
+      });
+      return Boolean(member && isOwnerRole(member.role));
+    };
     const exact = space?.organizationId
       ? await db.employeeLicense.findFirst({
           where: { organizationId: space.organizationId, userId: scope.userId },
           select,
         })
       : null;
-    if (exact && ROLES.some((role) => role === exact.systemRole)) return exact;
+    if (exact && ROLES.some((role) => role === exact.systemRole)) {
+      if (await isOwner(exact.organizationId)) return null;
+      return exact;
+    }
     // A personal or another organization's administrator role does not override a
     // managed employee license in the operator's enterprise.
-    return db.employeeLicense.findFirst({
+    const fallback = await db.employeeLicense.findFirst({
       where: { userId: scope.userId, systemRole: { in: [...ROLES] } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       select,
     });
+    if (fallback && (await isOwner(fallback.organizationId))) return null;
+    return fallback;
   });
 }
 

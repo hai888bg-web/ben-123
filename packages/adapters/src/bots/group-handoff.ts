@@ -21,6 +21,7 @@ import {
 import { runLeaseFor } from "../runs/assembly/run-messages.js";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
+import { getHtgNativeScope, htgScopeKey } from "../routines/htg-native-scope.js";
 
 export async function handoffToGroupBot(
   deps: Pick<ExecutorDeps, "prisma" | "events" | "jobs" | "runLease">,
@@ -46,6 +47,17 @@ export async function handoffToGroupBot(
     return { error: `message must contain 1 to ${BOT_MESSAGE_MAX_LENGTH} characters` } as const;
   }
   if (text.length > BOT_MESSAGE_MAX_LENGTH) return { error: BOT_MESSAGE_TOO_LONG } as const;
+  // The HTG operations group is a passive journal; all actual job assignment
+  // uses message_bot so the coordinator and job-revision checks cannot be bypassed.
+  let nativeJobHandoff = false;
+  if (/\bhtg-[0-9a-f]{32}\b/.test(text)) {
+    try {
+      const scope = await getHtgNativeScope(htgScopeKey(run.userId, run.spaceId));
+      nativeJobHandoff = Boolean(scope.bots[run.botId]);
+    } catch {
+      // Not an enrolled native HTG scope; preserve ordinary group handoffs.
+    }
+  }
   const committed = await deps.prisma.$transaction(async (tx) => {
     try {
       await lockSpaceGroup(tx, run, groupId);
@@ -66,6 +78,9 @@ export async function handoffToGroupBot(
       },
     });
     if (!group?.thread) return { error: "group is no longer available" } as const;
+    if (nativeJobHandoff || group.name === "HT-Group • Nhật ký vận hành") {
+      return { error: "HTG_COORDINATOR_REQUIRED: use post_to_group for the journal and message_bot for Sỹ-controlled assignment." } as const;
+    }
     const targetThreadId = group.thread.id;
     // Match message_bot's lock order and serialize source cancellation/clearing with delivery.
     for (const threadId of [...new Set([run.threadId, targetThreadId])].sort()) {

@@ -258,13 +258,7 @@ def build_errors(jobs, worker, orchestrator, monitor, read_errors):
     if worker["status"] == "OFFLINE":
         errors.append({"code": "WORKER_HEARTBEAT_STALE", "kind": "worker",
                        "detail": f"nhịp tim {worker['heartbeat_age_seconds']}s"})
-    orch_age = age(orchestrator.get("at")) if orchestrator else None
-    if orch_age is None:
-        errors.append({"code": "ORCHESTRATOR_NO_CYCLE", "kind": "orchestrator",
-                       "detail": "không đọc được orchestrator.jsonl"})
-    elif orch_age > ORCHESTRATOR_STALE_SECONDS:
-        errors.append({"code": "ORCHESTRATOR_STALE", "kind": "orchestrator",
-                       "detail": f"vòng mới nhất cũ {round(orch_age)}s"})
+    # Note: com.htgroup.rakazo-orchestrator is retired; do not emit false ORCHESTRATOR_STALE errors.
     for job in jobs:
         state = str(job.get("state") or "")
         reason = str(job.get("reason") or "")

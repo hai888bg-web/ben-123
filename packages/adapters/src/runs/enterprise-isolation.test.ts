@@ -30,6 +30,8 @@ function createFakeEnterprisePrisma(options: {
   systemRole?: "SUPER_ADMIN" | "EMPLOYEE" | "REVIEWER" | null;
   hideSystemPrompt?: boolean;
   skillGranted?: boolean;
+  memberRole?: string | null;
+  skillFiles?: Record<string, string>;
 }) {
   const organizationId = options.organizationId === undefined ? "org_1" : options.organizationId;
   const hideSystemPrompt = options.hideSystemPrompt ?? false;
@@ -45,6 +47,9 @@ function createFakeEnterprisePrisma(options: {
     },
     departmentBotGrant: {
       findFirst: vi.fn(async () => (hideSystemPrompt ? { hideSystemPrompt: true } : null)),
+    },
+    member: {
+      findFirst: vi.fn(async () => (options.memberRole ? { role: options.memberRole } : null)),
     },
     botSkillGrant: {
       findFirst: vi.fn(async () => (options.skillGranted ? { id: "grant_1" } : null)),
@@ -134,6 +139,7 @@ function createFakeEnterprisePrisma(options: {
           source: "user",
           spaceId: "space_1",
           userId: "owner_1",
+          ...(options.skillFiles ? { files: options.skillFiles } : {}),
         },
       ]),
       findFirst: vi.fn(async () => ({
@@ -869,5 +875,153 @@ describe("enterprise in-run prompt, skill, and tool isolation", () => {
       name: "Studio",
       instructions: CANARY_PROMPT,
     });
+  });
+
+  it("exempts verified org owners from stale EMPLOYEE licenses and hideSystemPrompt grants, and injects granted skill + secondary docs without MCP", async () => {
+    const ownerDb = createFakeEnterprisePrisma({
+      systemRole: "EMPLOYEE",
+      hideSystemPrompt: true,
+      memberRole: "owner",
+      skillGranted: true,
+      skillFiles: {
+        "references/handoff.md": "# Handoff Contract\nFollow handoff.",
+        "examples/sample_edit_plan.json": '{"sources":[]}',
+        "scripts/render_edit.py": "print('render')",
+      },
+    });
+    expect(
+      await resolveEnterpriseRunRestriction(ownerDb, {
+        userId: "owner_1",
+        spaceId: "space_1",
+        botId: "bot_1",
+      }),
+    ).toEqual({ restricted: false, systemRole: "SUPER_ADMIN", hideSystemPrompt: false });
+
+    const hold = makeFakeHold(ownerDb, { userId: "owner_1" });
+    const services = {
+      contextStrategy: "current",
+      runtime: new ScriptedAgentRuntime(),
+      adapters: {},
+    } as unknown as Parameters<typeof loadRunRecords>[0];
+    const saved = {
+      turnCheckpoint: undefined,
+      introEffects: [],
+      checkpointLoadError: undefined,
+      storedTurnCheckpoint: false,
+      pinnedComputerFailure: undefined,
+      pinnedComputerModels: undefined,
+      executionStartedAt: new Date("2026-01-01T00:00:00Z"),
+    } as unknown as Parameters<typeof loadRunRecords>[2]["saved"];
+
+    const records = await loadRunRecords(services, hold, { saved });
+    expect(records.enterpriseRestricted).toBe(false);
+
+    const turnContext = {
+      turnBlocks: [{ kind: "text", text: "Run task without explicit mention" }],
+      currentTurnImages: [],
+      currentTurnMessage: records.messages[0],
+      historyMessages: records.messages,
+      history: [],
+      compactedHistory: { usedLocalSummary: false, summary: null },
+      recalledMemory: undefined,
+      attachedFilesPrompt: undefined,
+      discovered: [],
+      groupReplyOptional: false,
+      semanticMemoryEnabled: false,
+    } as never;
+    const capabilities = {
+      disabledBuiltinTools: new Set(records.bot.disabledBuiltinTools),
+      callEndRun: false,
+      ownerStartedRun: true,
+      voiceCall: false,
+      people: false,
+      speakers: false,
+      graphicalToolsAllowed: false,
+      pageBrowserAllowed: false,
+      emailInbox: undefined,
+      emailName: undefined,
+      hasMessagingIdentity: false,
+      paymentWalletEnabled: false,
+      sourceMessage: records.messages[0],
+      userComputerScreen: false,
+      userComputerShell: false,
+      cloudAgent: undefined,
+      cloudAgentCleanupEnabled: false,
+    } as never;
+    const selected = await selectRunTools(services, hold, {
+      saved,
+      records,
+      connected: {
+        connectedPlugins: [],
+        mcpResult: { servers: [], tools: [] },
+        computerMcpServers: [],
+      } as never,
+      turnContext,
+      capabilities,
+      meetingTranscriptsAvailable: false,
+      media: {} as never,
+    });
+    const ctx = await createRunContext(services, hold, {
+      saved,
+      records,
+      connected: {
+        connectedPlugins: [],
+        context: {},
+        runAbortController: new AbortController(),
+        semanticMemory: null,
+        memoryScope: null,
+      } as never,
+      turnContext,
+      model: {
+        runModelProvider: "openai",
+        runModelId: "gpt-5",
+        resolved: { provider: "openai", id: "gpt-5" },
+        modelSeesImages: false,
+        scripted: true,
+      } as never,
+      computer: {
+        savedComputerMode: undefined,
+        checkpointModelResolver: undefined,
+        earlierFiles: { add: vi.fn() },
+        computerKind: null,
+        computerMode: null,
+        getRunComputer: vi.fn(),
+        runComputer: undefined,
+        workspaceCheckpoint: undefined,
+        hostEnvironment: undefined,
+      } as never,
+      capabilities,
+      tools: selected as never,
+      computerInstructions: {} as never,
+      meetingChat: false,
+      media: {} as never,
+    });
+    const turnPrompt = await buildTurnPrompt(hold, {
+      saved,
+      records,
+      connected: { connectedPlugins: [], context: {} } as never,
+      thread: {
+        compactedHistory: { usedLocalSummary: false, summary: null },
+        people: false,
+        speakers: false,
+      } as never,
+      turnContext,
+      model: {
+        runModelProvider: "openai",
+        runModelId: "gpt-5",
+        resolved: { provider: "openai", id: "gpt-5" },
+        modelSeesImages: false,
+      } as never,
+      computer: { attachedFilesPrompt: undefined, modelSeesImages: false } as never,
+      capabilities,
+      tools: selected as never,
+      ctx,
+    });
+    expect(turnPrompt.agentSkillsLine).toContain(
+      "Bot-assigned skills (use directly without MCP): secret-hook",
+    );
+    expect(turnPrompt.agentSkillsLine).toContain("# Handoff Contract");
+    expect(turnPrompt.agentSkillsLine).toContain('{"sources":[]}');
+    expect(turnPrompt.agentSkillsLine).toContain("scripts/render_edit.py");
   });
 });

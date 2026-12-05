@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { createRouterClient } from "@orpc/server";
 import type { Actor } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -988,5 +992,141 @@ describe("creator-only inbound event triggers", () => {
 
     const [asMember] = await makeListClient("user-2").routines.list({ botId: "bot-1" });
     expect(asMember).toMatchObject({ editable: true, canUseInboundTriggers: false });
+  });
+
+  it("starts Cycle 1 on htg-daily testRun without prematurely arming the recurring schedule", async () => {
+    const tempBridge = await mkdtemp(path.join(os.tmpdir(), "htg-routine-start-"));
+    const prevBridgeRoot = process.env.HTG_BRIDGE_ROOT;
+    process.env.HTG_BRIDGE_ROOT = tempBridge;
+    try {
+      const userId = "owner-1";
+      const spaceId = "space-1";
+      const botId = "bot-sy";
+      const scope = createHash("sha256").update(`${userId}|${spaceId}`).digest("hex");
+      const nowSec = Date.now() / 1000;
+      const futureBy = new Date(Date.now() + 3600_000).toISOString();
+      await mkdir(path.join(tempBridge, "scopes"), { recursive: true, mode: 0o700 });
+      await mkdir(path.join(tempBridge, "status"), { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(tempBridge, "scopes", `${scope}.json`),
+        JSON.stringify({
+          version: 1,
+          userId,
+          spaceId,
+          bots: { [botId]: "Sỹ", "b-2": "Trang", "b-3": "Huy", "b-4": "Duy" },
+        }),
+        { mode: 0o600 },
+      );
+      await writeFile(
+        path.join(tempBridge, "status", `${scope}.json`),
+        JSON.stringify({
+          worker_heartbeat: nowSec,
+          production_enabled: true,
+          manual_plan: {
+            date: new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10),
+            status: "READY",
+            total_videos_per_day: 1,
+            slots: [{ job_slot: "slot-1", eligible: true, upload_complete_by: futureBy }],
+          },
+          jobs: [],
+        }),
+        { mode: 0o600 },
+      );
+
+      const routineUpdateMany = vi.fn(async () => ({ count: 1 }));
+      const enqueued: Array<{ name: string }> = [];
+      const routineRow = {
+        id: "routine-daily-1",
+        spaceId,
+        botId,
+        userId,
+        threadId: "thread-sy",
+        name: "HT-GROUP — Điều phối sản xuất hằng ngày 06:00",
+        prompt: "Daily",
+        crons: ["0 6 * * *"],
+        timezone: "Asia/Ho_Chi_Minh",
+        active: false,
+        notify: true,
+        inChat: false,
+        webhookEnabled: false,
+        githubEnabled: false,
+        messageProvider: null,
+        emailSenders: null,
+        modelProvider: null,
+        modelId: null,
+        thinkingLevel: null,
+        watch: null,
+        watchState: null,
+        lastRunAt: null,
+        nextRunAt: null,
+        endsAt: null,
+        computerPromptHash: null,
+        createdAt: new Date("2026-12-04T00:00:00Z"),
+      };
+      const prisma = {
+        $executeRaw: vi.fn(async () => 0),
+        bot: {
+          findFirst: vi.fn(async () => ({
+            id: botId,
+            spaceId,
+            userId,
+            archivedAt: null,
+            thread: { id: "thread-sy" },
+          })),
+        },
+        botGroupMember: { findMany: vi.fn(async () => []) },
+        thread: { findFirst: vi.fn(async () => ({ groupId: null })) },
+        routine: {
+          findFirst: vi.fn(async () => routineRow),
+          findUnique: vi.fn(async () => ({
+            modelProvider: null,
+            modelId: null,
+            thinkingLevel: null,
+          })),
+          updateMany: routineUpdateMany,
+        },
+        task: { create: vi.fn(async () => ({ id: "task-1" })) },
+        run: {
+          findFirst: vi.fn(async () => null),
+          create: vi.fn(async () => ({
+            id: "run-cycle1",
+            status: "queued",
+            thread: { groupId: null },
+          })),
+        },
+        $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
+      };
+
+      const client = createRouterClient(
+        createRouter({
+          prisma: prisma as never,
+          jobs: { enqueue: vi.fn(async (job: { name: string }) => enqueued.push(job)) } as never,
+          events: { append: vi.fn(async () => ({ seq: 1 })) } as never,
+          env: { sandboxProvider: "fake" },
+        } as unknown as RouterDeps),
+        {
+          context: {
+            actor: {
+              spaceId,
+              userId,
+              email: "owner@rakazo.test",
+              isDeploymentOwner: true,
+            } satisfies Actor,
+          } as never,
+        },
+      );
+
+      const res = await client.routines.testRun({
+        routineId: "routine-daily-1",
+        clientNonce: "htg-daily:nonce-1",
+      });
+      expect(res.runId).toBe("run-cycle1");
+      expect(routineUpdateMany).not.toHaveBeenCalled();
+      expect(enqueued.some((job) => job.name === "routine.wakeup")).toBe(false);
+    } finally {
+      if (prevBridgeRoot === undefined) delete process.env.HTG_BRIDGE_ROOT;
+      else process.env.HTG_BRIDGE_ROOT = prevBridgeRoot;
+      await rm(tempBridge, { recursive: true, force: true });
+    }
   });
 });

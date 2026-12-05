@@ -316,11 +316,12 @@ export function threadsRoutes(ctx: RouterContext) {
             }
           }
           // Employees never expand @skill bodies into persisted Task / Message rows.
-          const skillRecords = employee ? [] : await agentSkills.listWithContent(actor);
+          const restrictSkills = employee || context.enterprise.isEmployee;
+          const skillRecords = restrictSkills ? [] : await agentSkills.listWithContent(actor);
           const routines = targets.map((target) => ({
             target,
             prompt:
-              employee || hasProtectedRoutineStep(target.routine.prompt)
+              restrictSkills || hasProtectedRoutineStep(target.routine.prompt)
                 ? target.routine.prompt
                 : expandSkillReferencesInPrompt(target.routine.prompt, skillRecords),
             nonce: routineTestRunNonce(
